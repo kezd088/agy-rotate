@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -52,8 +53,8 @@ func cmdClientInstall(ctx context.Context, args []string) error {
 	if strings.TrimSpace(*server) == "" {
 		return errors.New("client install: 需要 --server")
 	}
-	if !strings.HasPrefix(*server, "https://") && !strings.HasPrefix(*server, "http://127.0.0.1") && !strings.HasPrefix(*server, "http://localhost") {
-		return errors.New("client install: 远程网关必须使用 HTTPS")
+	if err := checkServerURL(*server); err != nil {
+		return fmt.Errorf("client install: %w", err)
 	}
 	if *stdin {
 		b, err := io.ReadAll(io.LimitReader(os.Stdin, 16<<10))
@@ -155,6 +156,21 @@ func prepareClientCABundle(dir string) error {
 	return os.WriteFile(filepath.Join(dir, "ca-bundle.pem"), bundle, 0o600)
 }
 
+// checkServerURL 要求中心地址使用 HTTPS，只有本机地址可以用 HTTP。
+func checkServerURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Hostname() == "" {
+		return errors.New("中心网关地址无效")
+	}
+	switch h := u.Hostname(); {
+	case u.Scheme == "https":
+		return nil
+	case u.Scheme == "http" && (h == "127.0.0.1" || h == "localhost"):
+		return nil
+	}
+	return errors.New("远程网关必须使用 HTTPS")
+}
+
 func remoteRegister(ctx context.Context, server, token, name string, out any) error {
 	b, _ := json.Marshal(map[string]string{"token": strings.TrimSpace(token), "name": strings.TrimSpace(name)})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(server, "/")+"/gateway/v1/register", bytes.NewReader(b))
@@ -229,6 +245,10 @@ func cmdAgent(ctx context.Context, args []string) error {
 	if loadErr == nil {
 		if *server == "" {
 			*server = cfg.Server
+		}
+		if *tokenFile == "" && strings.TrimRight(strings.TrimSpace(*server), "/") != cfg.Server {
+			// 已保存的机器 token 只属于已保存的中心，不发给别的地址。
+			return fmt.Errorf("agent: --server 不是已注册的中心 %s，需要用 --token-file 指定对应的 token", cfg.Server)
 		}
 		if *tokenFile == "" {
 			*tokenFile = client.TokenPath()
