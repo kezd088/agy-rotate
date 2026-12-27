@@ -19,6 +19,7 @@ import (
 	"github.com/riba2534/agy-rotate/deploy"
 	"github.com/riba2534/agy-rotate/internal/certs"
 	"github.com/riba2534/agy-rotate/internal/client"
+	"github.com/riba2534/agy-rotate/internal/upstream"
 )
 
 func cmdClient(ctx context.Context, args []string) error {
@@ -46,6 +47,7 @@ func cmdClientInstall(ctx context.Context, args []string) error {
 	real := fs.String("real", "", "原版 agy 路径")
 	dir := fs.String("dir", shimDir(), "shim 安装目录")
 	endpoint := fs.Bool("endpoint", false, "终端通过 CLOUD_CODE_URL 接入本地 agent，跳过 CA 安装")
+	upstreamProxy := fs.String("upstream-proxy", "", "连接中心用的 HTTP 代理，如 http://127.0.0.1:7890，省略时直连")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -54,6 +56,14 @@ func cmdClientInstall(ctx context.Context, args []string) error {
 	}
 	if !strings.HasPrefix(*server, "https://") && !strings.HasPrefix(*server, "http://127.0.0.1") && !strings.HasPrefix(*server, "http://localhost") {
 		return errors.New("client install: 远程网关必须使用 HTTPS")
+	}
+	// 经代理时明文请求会把机器 token 暴露给代理和它之后的链路
+	if *upstreamProxy != "" && !strings.HasPrefix(*server, "https://") {
+		return errors.New("client install: 使用 --upstream-proxy 时中心地址必须是 HTTPS")
+	}
+	hc, err := remoteHTTP(*upstreamProxy)
+	if err != nil {
+		return fmt.Errorf("client install: %w", err)
 	}
 	if *stdin {
 		b, err := io.ReadAll(io.LimitReader(os.Stdin, 16<<10))
@@ -77,13 +87,13 @@ func cmdClientInstall(ctx context.Context, args []string) error {
 		MachineID    string `json:"machine_id"`
 		MachineToken string `json:"machine_token"`
 	}
-	if err := remoteRegister(ctx, *server, *token, *name, &out); err != nil {
+	if err := remoteRegister(ctx, hc, *server, *token, *name, &out); err != nil {
 		return err
 	}
 	if out.MachineID == "" || out.MachineToken == "" {
 		return errors.New("client install: 注册响应缺少 machine_id 或 machine_token")
 	}
-	if err := client.Save(client.Config{Server: *server, MachineID: out.MachineID, Name: *name}, out.MachineToken); err != nil {
+	if err := client.Save(client.Config{Server: *server, MachineID: out.MachineID, Name: *name, UpstreamProxy: *upstreamProxy}, out.MachineToken); err != nil {
 		return err
 	}
 	mode := "direct"
@@ -155,14 +165,14 @@ func prepareClientCABundle(dir string) error {
 	return os.WriteFile(filepath.Join(dir, "ca-bundle.pem"), bundle, 0o600)
 }
 
-func remoteRegister(ctx context.Context, server, token, name string, out any) error {
+func remoteRegister(ctx context.Context, hc *http.Client, server, token, name string, out any) error {
 	b, _ := json.Marshal(map[string]string{"token": strings.TrimSpace(token), "name": strings.TrimSpace(name)})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(server, "/")+"/gateway/v1/register", bytes.NewReader(b))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := remoteHTTP.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return fmt.Errorf("连接中心网关失败：%w", err)
 	}
@@ -197,12 +207,16 @@ func cmdClientStatus(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("读取客户端配置：%w", err)
 	}
+	hc, err := remoteHTTP(cfg.UpstreamProxy)
+	if err != nil {
+		return err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.Server+"/gateway/v1/health", nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := remoteHTTP.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return err
 	}
@@ -252,14 +266,25 @@ func cmdAgent(ctx context.Context, args []string) error {
 			return err
 		}
 	}
-	a, err := client.NewAgent(client.AgentConfig{Server: *server, Token: token, Session: *session, Listen: *listen, CADir: *caDir})
+	dial, err := upstream.Dialer(cfg.UpstreamProxy)
+	if err != nil {
+		return err
+	}
+	a, err := client.NewAgent(client.AgentConfig{Server: *server, Token: token, Session: *session, Listen: *listen, CADir: *caDir, Dial: dial})
 	if err != nil {
 		return err
 	}
 	return a.ListenAndServe(ctx)
 }
 
-var remoteHTTP = &http.Client{Timeout: 60 * time.Second, Transport: &http.Transport{Proxy: nil, ForceAttemptHTTP2: true}}
+// remoteHTTP 返回访问中心用的客户端，proxy 为空时直连。
+func remoteHTTP(proxy string) (*http.Client, error) {
+	dial, err := upstream.Dialer(proxy)
+	if err != nil {
+		return nil, err
+	}
+	return &http.Client{Timeout: 60 * time.Second, Transport: &http.Transport{Proxy: nil, DialContext: dial, ForceAttemptHTTP2: true}}, nil
+}
 
 func trustClientCA(path string) error {
 	switch runtime.GOOS {

@@ -21,6 +21,7 @@ import (
 
 	"github.com/riba2534/agy-rotate/internal/certs"
 	"github.com/riba2534/agy-rotate/internal/model"
+	"github.com/riba2534/agy-rotate/internal/upstream"
 )
 
 // Config 是代理配置，零值字段取注释里的默认值。
@@ -31,7 +32,7 @@ type Config struct {
 	MaxTries    int                                                               // 默认 12
 	UpstreamURL func(host string) string                                          // 默认 "https://"+host；测试指向 httptest
 	Transport   http.RoundTripper                                                 // 默认：不走环境代理、HTTP/2、ResponseHeaderTimeout 10m
-	Dial        func(ctx context.Context, network, addr string) (net.Conn, error) // CONNECT 隧道用，默认 net.Dialer
+	Dial        func(ctx context.Context, network, addr string) (net.Conn, error) // 默认 Transport 和 CONNECT 隧道用，默认 net.Dialer
 }
 
 type proxy struct {
@@ -50,20 +51,19 @@ func New(cfg Config) http.Handler {
 	if cfg.UpstreamURL == nil {
 		cfg.UpstreamURL = func(host string) string { return "https://" + host }
 	}
-	dialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
+	if cfg.Dial == nil {
+		cfg.Dial = (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	}
 	if cfg.Transport == nil {
 		cfg.Transport = &http.Transport{
 			Proxy:                 nil,
-			DialContext:           dialer.DialContext,
+			DialContext:           cfg.Dial,
 			ForceAttemptHTTP2:     true,
 			TLSHandshakeTimeout:   15 * time.Second,
 			ResponseHeaderTimeout: 10 * time.Minute,
 			IdleConnTimeout:       90 * time.Second,
 			MaxIdleConnsPerHost:   16,
 		}
-	}
-	if cfg.Dial == nil {
-		cfg.Dial = dialer.DialContext
 	}
 	return &proxy{cfg: cfg, log: cfg.Log}
 }
@@ -140,6 +140,11 @@ func loopbackHost(host string) bool {
 }
 
 func (p *proxy) connect(w http.ResponseWriter, r *http.Request) {
+	if slices.Contains(r.Header.Values("Via"), upstream.LoopMarker) {
+		p.log.Warn("上游代理指回了本程序，拒绝连接", "host", r.Host)
+		writeError(w, http.StatusLoopDetected, "FAILED_PRECONDITION", "agy-rotate: 上游代理指回了本程序")
+		return
+	}
 	host, port, err := net.SplitHostPort(r.Host)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "agy-rotate: CONNECT 目标缺少端口")

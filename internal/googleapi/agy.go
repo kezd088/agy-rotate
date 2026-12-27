@@ -159,7 +159,7 @@ func DiscoverSecret(ctx context.Context, c *http.Client, tokenURL, binaryPath st
 		return "", fmt.Errorf("扫描 %s：%w", binaryPath, err)
 	}
 	if c == nil {
-		c = newHTTPClient()
+		c = NewHTTPClient(nil)
 	}
 	for _, secret := range cands {
 		probe := &Client{HTTP: c, TokenURL: tokenURL, ClientSecret: secret}
