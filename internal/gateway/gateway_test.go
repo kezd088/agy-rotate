@@ -28,9 +28,10 @@ func (fakeRotator) Token(context.Context, string, bool) (string, error) { return
 func (fakeRotator) Report(context.Context, model.Attempt) bool          { return false }
 
 type fakeMachines struct {
-	byHash  map[string]model.Machine
-	created []model.Machine
-	touched int
+	byHash              map[string]model.Machine
+	created             []model.Machine
+	touched             int
+	lookupErr, touchErr error
 }
 
 func (f *fakeMachines) CreateMachine(_ context.Context, m model.Machine) error {
@@ -39,6 +40,9 @@ func (f *fakeMachines) CreateMachine(_ context.Context, m model.Machine) error {
 	return nil
 }
 func (f *fakeMachines) GetMachineByTokenHash(_ context.Context, h string) (model.Machine, error) {
+	if f.lookupErr != nil {
+		return model.Machine{}, f.lookupErr
+	}
 	m, ok := f.byHash[h]
 	if !ok {
 		return model.Machine{}, model.ErrNotFound
@@ -47,7 +51,7 @@ func (f *fakeMachines) GetMachineByTokenHash(_ context.Context, h string) (model
 }
 func (f *fakeMachines) TouchMachine(_ context.Context, id, ip, version string, at time.Time) error {
 	f.touched++
-	return nil
+	return f.touchErr
 }
 
 func newTestGateway(t *testing.T) (*Gateway, *fakeMachines) {
@@ -87,6 +91,51 @@ func TestRegisterAndAuthenticate(t *testing.T) {
 	g.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/gateway/v1/register", strings.NewReader(`{"token":"bad"}`)))
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("bad token status=%d", rr.Code)
+	}
+}
+
+func TestGatewayMachineErrors(t *testing.T) {
+	missing := fmt.Errorf("机器记录: %w", model.ErrNotFound)
+	unavailable := errors.New("storage failure details")
+	for _, tc := range []struct {
+		lookup, touch error
+		disabled      bool
+		want          int
+	}{
+		{disabled: true, want: http.StatusUnauthorized},
+		{lookup: missing, want: http.StatusUnauthorized},
+		{touch: missing, want: http.StatusUnauthorized},
+		{lookup: unavailable, want: http.StatusInternalServerError},
+		{touch: unavailable, want: http.StatusInternalServerError},
+	} {
+		machines := &fakeMachines{byHash: map[string]model.Machine{}, lookupErr: tc.lookup, touchErr: tc.touch}
+		token := machinePrefix + "test-token"
+		machines.byHash[MachineTokenHash(token)] = model.Machine{ID: "m1", Enabled: !tc.disabled}
+		g, err := New(Config{Rotator: fakeRotator{}, Machines: machines, PublicEnabled: true,
+			Dial: func(context.Context, string, string) (net.Conn, error) {
+				t.Error("机器检查失败后不应连接上游")
+				return nil, unavailable
+			}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := g.Handler()
+		for _, path := range []string{"heartbeat", "forward", "tunnel"} {
+			req := httptest.NewRequest(http.MethodPost, "/gateway/v1/"+path, nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("X-Agy-Session", "s1")
+			req.Header.Set("X-Agy-Target-Host", "daily-cloudcode-pa.googleapis.com")
+			req.Header.Set("X-Agy-Target-Path", "/x")
+			req.Header.Set("X-Agy-Tunnel-Addr", "www.googleapis.com:443")
+			rr := &deadlineErrResponseWriter{ResponseRecorder: httptest.NewRecorder()}
+			h.ServeHTTP(rr, req)
+			if rr.Code != tc.want || strings.Contains(rr.Body.String(), unavailable.Error()) {
+				t.Errorf("%s lookup=%v touch=%v: status=%d body=%s，期望 %d", path, tc.lookup, tc.touch, rr.Code, rr.Body, tc.want)
+			}
+		}
+		if (tc.lookup != nil || tc.disabled) && machines.touched != 0 {
+			t.Error("查询失败或机器已禁用时不应更新机器")
+		}
 	}
 }
 

@@ -253,22 +253,22 @@ func (g *Gateway) bootstrapToken(ctx context.Context) (string, error) {
 }
 
 func (g *Gateway) heartbeat(w http.ResponseWriter, r *http.Request) {
-	m, ok := g.authenticate(r)
-	if !ok {
-		writeError(w, http.StatusUnauthorized, "invalid machine token")
+	m, err := g.authenticate(r)
+	if err != nil {
+		writeMachineError(w, err)
 		return
 	}
 	if err := g.cfg.Machines.TouchMachine(r.Context(), m.ID, remoteIP(r), r.Header.Get("X-Agy-Client-Version"), time.Now().UTC()); err != nil {
-		writeError(w, http.StatusInternalServerError, "machine heartbeat failed")
+		writeMachineError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "machine_id": m.ID})
 }
 
 func (g *Gateway) forward(w http.ResponseWriter, r *http.Request) {
-	m, ok := g.authenticate(r)
-	if !ok {
-		writeError(w, http.StatusUnauthorized, "invalid machine token")
+	m, err := g.authenticate(r)
+	if err != nil {
+		writeMachineError(w, err)
 		return
 	}
 	if !g.cfg.PublicEnabled {
@@ -291,7 +291,7 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := g.cfg.Machines.TouchMachine(r.Context(), m.ID, remoteIP(r), r.Header.Get("X-Agy-Client-Version"), time.Now().UTC()); err != nil {
-		writeError(w, http.StatusUnauthorized, "machine is unavailable")
+		writeMachineError(w, err)
 		return
 	}
 	// 鉴权与目标校验全部通过后再清除连接读写超时，避免外层 Web 服务的 ReadTimeout/WriteTimeout
@@ -321,9 +321,13 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request) {
 // tunnel 为远程客户端提供受限的原始 TLS 隧道。只有 certs.TunnelHosts
 // 中的域名可以使用，避免把中心网关变成任意 TCP 转发器。
 func (g *Gateway) tunnel(w http.ResponseWriter, r *http.Request) {
-	m, ok := g.authenticate(r)
-	if !ok || !g.cfg.PublicEnabled {
+	if !g.cfg.PublicEnabled {
 		writeError(w, http.StatusUnauthorized, "invalid machine token")
+		return
+	}
+	m, err := g.authenticate(r)
+	if err != nil {
+		writeMachineError(w, err)
 		return
 	}
 	addr := strings.TrimSpace(r.Header.Get("X-Agy-Tunnel-Addr"))
@@ -338,7 +342,7 @@ func (g *Gateway) tunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := g.cfg.Machines.TouchMachine(r.Context(), m.ID, remoteIP(r), r.Header.Get("X-Agy-Client-Version"), time.Now().UTC()); err != nil {
-		writeError(w, http.StatusUnauthorized, "machine is unavailable")
+		writeMachineError(w, err)
 		return
 	}
 	rc := http.NewResponseController(w)
@@ -432,18 +436,31 @@ func flushResponse(rc *http.ResponseController) error {
 	return nil
 }
 
-func (g *Gateway) authenticate(r *http.Request) (model.Machine, bool) {
+// authenticate 只查找已启用的机器，令牌无效和机器禁用都按未找到处理。
+func (g *Gateway) authenticate(r *http.Request) (model.Machine, error) {
 	const prefix = "Bearer "
 	raw := strings.TrimSpace(r.Header.Get("Authorization"))
 	if !strings.HasPrefix(raw, prefix) {
-		return model.Machine{}, false
+		return model.Machine{}, model.ErrNotFound
 	}
 	token := strings.TrimSpace(strings.TrimPrefix(raw, prefix))
 	if !strings.HasPrefix(token, machinePrefix) || len(token) > 256 {
-		return model.Machine{}, false
+		return model.Machine{}, model.ErrNotFound
 	}
 	m, err := g.cfg.Machines.GetMachineByTokenHash(r.Context(), MachineTokenHash(token))
-	return m, err == nil && m.Enabled
+	if err == nil && !m.Enabled {
+		return model.Machine{}, model.ErrNotFound
+	}
+	return m, err
+}
+
+// 存储故障不能报成 401，否则客户端会误以为需要重新注册。
+func writeMachineError(w http.ResponseWriter, err error) {
+	if errors.Is(err, model.ErrNotFound) {
+		writeError(w, http.StatusUnauthorized, "invalid machine token")
+		return
+	}
+	writeError(w, http.StatusInternalServerError, "machine registry unavailable")
 }
 
 // MachineTokenHash 返回机器 token 的不可逆哈希，持久化时使用。
