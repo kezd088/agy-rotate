@@ -1,12 +1,9 @@
 package main
 
 import (
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/riba2534/agy-rotate/internal/client"
@@ -31,36 +28,38 @@ func TestCheckServerURL(t *testing.T) {
 	}
 }
 
-// 已保存的机器 token 不能发给 --server 指定的其他地址。
+func TestClientInstallRejectsPlainHTTP(t *testing.T) {
+	err := cmdClientInstall(t.Context(), []string{"--server", "http://127.0.0.1.example.test", "--token", "t"})
+	if err == nil || !strings.Contains(err.Error(), "HTTPS") {
+		t.Fatalf("应要求 HTTPS，得到 %v", err)
+	}
+}
+
+// 已保存的机器 token 只能发给已保存的中心：换了地址又没给出可用的 token 文件时要报错。
 func TestAgentKeepsSavedTokenForSavedServer(t *testing.T) {
-	var hits atomic.Int32
-	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
-	t.Cleanup(other.Close)
 	t.Setenv("AGY_ROTATE_CLIENT_DIR", t.TempDir())
 	if err := client.Save(client.Config{Server: "https://gateway.example.test", MachineID: "m1"}, "saved-token"); err != nil {
 		t.Fatal(err)
-	}
-	// 用无效的监听地址让 agent 在启动监听时立即返回，不会真的跑起来。
-	run := func(args ...string) error {
-		return cmdAgent(t.Context(), append([]string{"--listen", "127.0.0.1:-1", "--ca-dir", t.TempDir()}, args...))
-	}
-	if err := run("--server", other.URL); err == nil || !strings.Contains(err.Error(), "--token-file") {
-		t.Fatalf("应要求 --token-file，得到 %v", err)
 	}
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenFile, []byte("other-token"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{
-		nil,
-		{"--server", "https://gateway.example.test/"},
-		{"--server", other.URL, "--token-file", tokenFile},
+	const other = "https://other.example.test"
+	for _, tc := range []struct {
+		args []string
+		want string // 错误里应包含的文字
+	}{
+		{[]string{"--server", other}, "--token-file"},
+		{[]string{"--server", other, "--token-file", tokenFile + ".missing"}, "读取 token 文件"},
+		// 下面几种应通过检查，走到用无效端口启动监听这一步才返回。
+		{nil, "invalid port"},
+		{[]string{"--server", "https://gateway.example.test/"}, "invalid port"},
+		{[]string{"--server", other, "--token-file", tokenFile}, "invalid port"},
 	} {
-		if err := run(args...); err == nil || strings.Contains(err.Error(), "--token-file") {
-			t.Errorf("%v 应走到启动监听，得到 %v", args, err)
+		args := append([]string{"--listen", "127.0.0.1:-1", "--ca-dir", t.TempDir()}, tc.args...)
+		if err := cmdAgent(t.Context(), args); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%v：错误应包含 %q，得到 %v", tc.args, tc.want, err)
 		}
-	}
-	if hits.Load() != 0 {
-		t.Errorf("其他地址收到了 %d 次请求", hits.Load())
 	}
 }

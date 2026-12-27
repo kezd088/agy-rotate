@@ -50,7 +50,8 @@ func cmdClientInstall(ctx context.Context, args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if strings.TrimSpace(*server) == "" {
+	*server = strings.TrimSpace(*server)
+	if *server == "" {
 		return errors.New("client install: 需要 --server")
 	}
 	if err := checkServerURL(*server); err != nil {
@@ -158,7 +159,7 @@ func prepareClientCABundle(dir string) error {
 
 // checkServerURL 要求中心地址使用 HTTPS，只有本机地址可以用 HTTP。
 func checkServerURL(raw string) error {
-	u, err := url.Parse(strings.TrimSpace(raw))
+	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" {
 		return errors.New("中心网关地址无效")
 	}
@@ -255,9 +256,12 @@ func cmdAgent(ctx context.Context, args []string) error {
 		}
 	}
 	if *tokenFile != "" {
-		if b, err := os.ReadFile(*tokenFile); err == nil {
-			token = strings.TrimSpace(string(b))
+		// 读不出来就报错：继续用已保存的 token 会把它发给 --server 指定的地址。
+		b, err := os.ReadFile(*tokenFile)
+		if err != nil {
+			return fmt.Errorf("agent: 读取 token 文件：%w", err)
 		}
+		token = strings.TrimSpace(string(b))
 	}
 	if *server == "" || token == "" {
 		if loadErr != nil {
