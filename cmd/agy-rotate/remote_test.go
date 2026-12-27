@@ -1,6 +1,9 @@
 package main
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +11,39 @@ import (
 
 	"github.com/riba2534/agy-rotate/internal/client"
 )
+
+func TestClientStatusRequiresHeartbeat(t *testing.T) {
+	t.Setenv("AGY_ROTATE_CLIENT_DIR", t.TempDir())
+	for _, tc := range []struct {
+		status  int
+		body    string
+		wantErr string
+	}{
+		{http.StatusUnauthorized, `{"error":"invalid machine token"}`, "401"},
+		{http.StatusNotFound, "not found", "404"},
+		{http.StatusInternalServerError, "storage failure", "500"},
+		{http.StatusOK, "<html>login</html>", "心跳"},
+		{http.StatusOK, `{"ok":false,"machine_id":"m1"}`, "心跳"},
+		{http.StatusOK, `{"ok":true}`, "心跳"},
+		{http.StatusOK, `{"ok":true,"machine_id":"m2"}`, "机器 ID"},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/gateway/v1/health" {
+				io.WriteString(w, `{"ok":true,"remote":true}`)
+				return
+			}
+			w.WriteHeader(tc.status)
+			io.WriteString(w, tc.body)
+		}))
+		t.Cleanup(srv.Close)
+		if err := client.Save(client.Config{Server: srv.URL, MachineID: "m1"}, "token"); err != nil {
+			t.Fatal(err)
+		}
+		if err := cmdClientStatus(t.Context()); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+			t.Errorf("HTTP %d %s: 期望错误包含 %q，得到 %v", tc.status, tc.body, tc.wantErr, err)
+		}
+	}
+}
 
 func TestCheckServerURL(t *testing.T) {
 	for raw, ok := range map[string]bool{
