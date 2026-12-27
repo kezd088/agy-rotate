@@ -37,6 +37,7 @@ if [ "$REMOTE_MODE" = "1" ] && [ -z "$AGY_ROTATE_BYPASS" ]; then
   mkdir -p "$_tmpdir" 2>/dev/null || exit 1
   TMP=$(mktemp -d "$_tmpdir/agy-rotate-agent.XXXXXX") || exit 1
   OUT="$TMP/agent.out"
+  : >"$OUT" || exit 1 # 先建好：后台进程可能晚于下面的 sed 才打开它
   cleanup_remote() {
     if [ -n "${AGENT_PID:-}" ]; then kill "$AGENT_PID" 2>/dev/null || true; wait "$AGENT_PID" 2>/dev/null || true; fi
     rm -rf "$TMP"
