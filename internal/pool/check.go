@@ -115,8 +115,9 @@ func (p *Pool) checkFailed(email string, err error, ver int64) error {
 	if errors.Is(err, model.ErrNotFound) {
 		return err
 	}
+	msg := model.PublicMessage(err)
 	if st, ok := model.StatusForError(err); ok {
-		p.setStatus(email, st, err.Error(), nil, ver)
+		p.setStatus(email, st, msg, nil, ver, "err", err)
 		return err
 	}
 	var toError bool
@@ -125,7 +126,7 @@ func (p *Pool) checkFailed(email string, err error, ver int64) error {
 			return
 		}
 		p.failures[email]++
-		a.StatusDetail = "上次检查失败：" + err.Error()
+		a.StatusDetail = "上次检查失败：" + msg
 		if p.failures[email] >= maxCheckFailures && a.Status == model.StatusActive {
 			p.statusVer[email]++
 			a.Status, toError = model.StatusError, true
@@ -133,7 +134,8 @@ func (p *Pool) checkFailed(email string, err error, ver int64) error {
 	})
 	if toError {
 		p.addEvent(model.EventStatus, email, "",
-			fmt.Sprintf("%s 状态变为「%s」：连续 %d 次检查失败：%v", email, statusText(model.StatusError), maxCheckFailures, err))
+			fmt.Sprintf("%s 状态变为「%s」：连续 %d 次检查失败：%s", email, statusText(model.StatusError), maxCheckFailures, msg),
+			"err", err)
 	}
 	return err
 }

@@ -123,11 +123,19 @@ func TestPickSkipsReauthAccount(t *testing.T) {
 	a := acct("a@x", pro(1, 1))
 	a.AccessExpiry = t0.Add(time.Minute) // 需要刷新
 	e := newEnv(t, []model.Account{a, acct("b@x", pro(0.5, 1))}, "current.gemini", "a@x")
-	e.api.set(func(f *fakeAPI) { f.refreshErr["a@x"] = invalidGrant() })
+	e.api.set(func(f *fakeAPI) {
+		f.refreshErr["a@x"] = &model.APIError{Op: "token", Status: 400, Reason: "invalid_grant", Body: `{"error":"invalid_grant","trace":"private-marker"}`}
+	})
 
 	eq(t, "选中", e.pick(t, gem), "b@x")
-	eq(t, "a 状态", e.st.account(t, "a@x").Status, model.StatusReauthRequired)
+	got := e.st.account(t, "a@x")
+	eq(t, "a 状态", got.Status, model.StatusReauthRequired)
+	eq(t, "a 状态说明去掉原始响应体", got.StatusDetail, "刷新 a@x 的令牌失败：token: HTTP 400 invalid_grant")
 	eq(t, "status 事件数", len(e.st.eventsOf(model.EventStatus)), 1)
+	eq(t, "status 事件去掉原始响应体", e.lastDetail(model.EventStatus), "a@x 状态变为「需要重新授权」：刷新 a@x 的令牌失败：token: HTTP 400 invalid_grant")
+	if !strings.Contains(e.log.String(), "private-marker") {
+		t.Fatalf("Pick 跳过失效账号时日志应保留原始响应体：%s", e.log.String())
+	}
 	eq(t, "切换原因", e.lastDetail(model.EventSwitch), "Gemini 组：a@x 状态不可用（需要重新授权），切到 b@x（剩余 50%）")
 }
 
@@ -211,7 +219,9 @@ func TestTokenInvalidGrant(t *testing.T) {
 	a := acct("a@x", nil)
 	a.AccessExpiry = t0
 	e := newEnv(t, []model.Account{a})
-	e.api.set(func(f *fakeAPI) { f.refreshErr["a@x"] = invalidGrant() })
+	e.api.set(func(f *fakeAPI) {
+		f.refreshErr["a@x"] = &model.APIError{Op: "token", Status: 400, Reason: "invalid_grant", Body: `{"error":"invalid_grant","trace":"private-marker"}`}
+	})
 	_, err := e.p.Token(context.Background(), "a@x", false)
 	if err == nil {
 		t.Fatal("应返回错误")
@@ -219,9 +229,15 @@ func TestTokenInvalidGrant(t *testing.T) {
 	if strings.Contains(err.Error(), "SECRET") {
 		t.Fatalf("错误里有令牌：%v", err)
 	}
-	eq(t, "状态", e.st.account(t, "a@x").Status, model.StatusReauthRequired)
-	if d := e.lastDetail(model.EventStatus); !strings.HasPrefix(d, "a@x 状态变为「需要重新授权」") {
-		t.Fatalf("status 事件：%s", d)
+	if !strings.Contains(err.Error(), "private-marker") {
+		t.Fatalf("返回错误应保留原始响应体供日志记录：%v", err)
+	}
+	got := e.st.account(t, "a@x")
+	eq(t, "状态", got.Status, model.StatusReauthRequired)
+	eq(t, "状态说明去掉原始响应体", got.StatusDetail, "刷新 a@x 的令牌失败：token: HTTP 400 invalid_grant")
+	eq(t, "status 事件", e.lastDetail(model.EventStatus), "a@x 状态变为「需要重新授权」：刷新 a@x 的令牌失败：token: HTTP 400 invalid_grant")
+	if !strings.Contains(e.log.String(), "private-marker") {
+		t.Fatalf("状态事件日志应保留完整错误诊断：%s", e.log.String())
 	}
 }
 

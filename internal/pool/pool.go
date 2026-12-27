@@ -191,7 +191,8 @@ const anyVer = -1
 
 // setStatus 设置账号状态（fn 可同时修改其他字段），状态真正变化时递增状态版本并写 status 事件。
 // ver 不是 anyVer 时表示调用方是检查：检查开始后状态版本变过（状态被别处改了），整个检查结果都放弃，fn 也不执行。
-func (p *Pool) setStatus(email string, st model.Status, detail string, fn func(a *model.Account), ver int64) {
+// attrs 只附在事件日志里，不写入看板可见的 StatusDetail 和 Event.Detail。
+func (p *Pool) setStatus(email string, st model.Status, detail string, fn func(a *model.Account), ver int64, attrs ...any) {
 	var changed bool
 	err := p.update(email, func(a *model.Account) {
 		if ver != anyVer && p.statusVer[email] != ver {
@@ -213,7 +214,7 @@ func (p *Pool) setStatus(email string, st model.Status, detail string, fn func(a
 	if detail != "" {
 		msg += "：" + detail
 	}
-	p.addEvent(model.EventStatus, email, "", msg)
+	p.addEvent(model.EventStatus, email, "", msg, attrs...)
 }
 
 // saveAccount 把账号的最新快照写入 Store；账号已从内存删除时跳过。
@@ -273,9 +274,12 @@ func (p *Pool) saveCurrent(g model.Group) error {
 	return p.saveSetting(currentKey(g), func() string { return p.current[g] })
 }
 
-// addEvent 写一条看板事件，同时记日志。
-func (p *Pool) addEvent(kind, email string, g model.Group, detail string) {
-	p.log.Info(detail, "kind", kind)
+// addEvent 写一条看板事件，同时记日志；attrs 只附在日志里，不写入看板事件。
+func (p *Pool) addEvent(kind, email string, g model.Group, detail string, attrs ...any) {
+	args := make([]any, 0, 2+len(attrs))
+	args = append(args, "kind", kind)
+	args = append(args, attrs...)
+	p.log.Info(detail, args...)
 	e := model.Event{Time: p.now(), Kind: kind, Email: email, Group: g, Detail: detail}
 	if _, err := p.st.AddEvent(context.Background(), e); err != nil {
 		p.log.Warn("写入事件失败", "kind", kind, "err", err)

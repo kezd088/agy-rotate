@@ -47,12 +47,20 @@ func TestRecheckValidationRequired(t *testing.T) {
 func TestRecheckAccountErrorChangesStatus(t *testing.T) {
 	e := newEnv(t, []model.Account{acct("a@x", pro(1, 1))})
 	e.api.set(func(f *fakeAPI) {
-		f.caErr["a@x"] = &model.APIError{Op: "loadCodeAssist", Status: 403, Message: "This service has been disabled in this account for violation of Terms of Service."}
+		f.caErr["a@x"] = &model.APIError{
+			Op:      "loadCodeAssist",
+			Status:  403,
+			Reason:  "TOS_VIOLATION",
+			Message: "This service has been disabled in this account for violation of Terms of Service.",
+			Body:    `{"raw":"hidden-tos-body"}`,
+		}
 	})
 	if err := e.p.Recheck(context.Background(), "a@x"); err == nil {
 		t.Fatal("应返回错误")
 	}
-	eq(t, "状态", e.st.account(t, "a@x").Status, model.StatusTOSSuspended)
+	got := e.st.account(t, "a@x")
+	eq(t, "状态", got.Status, model.StatusTOSSuspended)
+	eq(t, "保留结构化说明且不泄露 Body", got.StatusDetail, "loadCodeAssist: HTTP 403 TOS_VIOLATION This service has been disabled in this account for violation of Terms of Service.")
 }
 
 func TestCheckTemporaryErrorsNeedThreeFailures(t *testing.T) {
@@ -384,4 +392,88 @@ func TestAbandonedCheckKeepsFields(t *testing.T) {
 	eq(t, "保留外部改的状态", got.Status, model.StatusTOSSuspended)
 	eq(t, "不清空验证链接", got.ValidationURL, url)
 	eq(t, "不覆盖状态说明", got.StatusDetail, "streamGenerateContent 返回 HTTP 403")
+}
+
+func TestCheckFailedSanitizesUpstreamBody(t *testing.T) {
+	t.Run("账号级错误去掉原始响应体且保留日志诊断", func(t *testing.T) {
+		e := newEnv(t, []model.Account{acct("a@x", pro(1, 1))})
+		rawBody := `{"error":{"details":[{"reason":"VALIDATION_REQUIRED"}]},"raw":"upstream-secret-body"}`
+		e.api.set(func(f *fakeAPI) {
+			f.caErr["a@x"] = &model.APIError{Op: "loadCodeAssist", Status: 403, Reason: "VALIDATION_REQUIRED", Body: rawBody}
+		})
+		err := e.p.Recheck(context.Background(), "a@x")
+		if err == nil || !strings.Contains(err.Error(), "upstream-secret-body") {
+			t.Fatalf("返回错误应保留原始响应体供日志记录：%v", err)
+		}
+		got := e.st.account(t, "a@x")
+		eq(t, "状态", got.Status, model.StatusValidationRequired)
+		eq(t, "状态说明", got.StatusDetail, "loadCodeAssist: HTTP 403 VALIDATION_REQUIRED")
+		eq(t, "status 事件", e.lastDetail(model.EventStatus), "a@x 状态变为「需要人工验证」：loadCodeAssist: HTTP 403 VALIDATION_REQUIRED")
+		if !strings.Contains(e.log.String(), "upstream-secret-body") {
+			t.Fatalf("状态事件日志应保留完整错误诊断：%s", e.log.String())
+		}
+	})
+
+	t.Run("临时错误与连续三次失败事件去掉原始响应体", func(t *testing.T) {
+		e := newEnv(t, []model.Account{acct("a@x", pro(1, 1))})
+		rawBody := `<html><body>upstream-502-html-body</body></html>`
+		e.api.set(func(f *fakeAPI) {
+			f.quotaErr["a@x"] = &model.APIError{Op: "retrieveUserQuotaSummary", Status: 502, Body: rawBody}
+		})
+		ctx := context.Background()
+		for i := 1; i <= 3; i++ {
+			err := e.p.RefreshQuota(ctx, "a@x")
+			if err == nil || !strings.Contains(err.Error(), "upstream-502-html-body") {
+				t.Fatalf("第 %d 次返回错误应保留原始响应体供日志记录：%v", i, err)
+			}
+			eq(t, "状态说明", e.st.account(t, "a@x").StatusDetail, "上次检查失败：retrieveUserQuotaSummary: HTTP 502")
+		}
+		eq(t, "第三次改为 error", e.st.account(t, "a@x").Status, model.StatusError)
+		eq(t, "status 事件", e.lastDetail(model.EventStatus), "a@x 状态变为「检查出错」：连续 3 次检查失败：retrieveUserQuotaSummary: HTTP 502")
+		if !strings.Contains(e.log.String(), "upstream-502-html-body") {
+			t.Fatalf("状态事件日志应保留完整错误诊断：%s", e.log.String())
+		}
+	})
+
+	t.Run("包装过的刷新临时错误也去掉原始响应体", func(t *testing.T) {
+		a := acct("a@x", pro(1, 1))
+		a.AccessExpiry = t0
+		e := newEnv(t, []model.Account{a})
+		e.api.set(func(f *fakeAPI) {
+			f.refreshErr["a@x"] = &model.APIError{Op: "token", Status: 503, Body: `raw-token-503-body`}
+		})
+		ctx := context.Background()
+		for i := 1; i <= 3; i++ {
+			err := e.p.RefreshQuota(ctx, "a@x")
+			if err == nil || !strings.Contains(err.Error(), "raw-token-503-body") {
+				t.Fatalf("第 %d 次返回错误应保留原始响应体供日志记录：%v", i, err)
+			}
+		}
+		got := e.st.account(t, "a@x")
+		eq(t, "状态", got.Status, model.StatusError)
+		eq(t, "状态说明", got.StatusDetail, "上次检查失败：刷新 a@x 的令牌失败：token: HTTP 503")
+		eq(t, "status 事件", e.lastDetail(model.EventStatus), "a@x 状态变为「检查出错」：连续 3 次检查失败：刷新 a@x 的令牌失败：token: HTTP 503")
+		if !strings.Contains(e.log.String(), "raw-token-503-body") {
+			t.Fatalf("状态事件日志应保留完整错误诊断：%s", e.log.String())
+		}
+	})
+
+	t.Run("异步刷新丢弃错误时日志仍保留原始响应体", func(t *testing.T) {
+		e := newEnv(t, []model.Account{acct("a@x", pro(1, 1))})
+		e.api.set(func(f *fakeAPI) {
+			f.quotaErr["a@x"] = &model.APIError{Op: "retrieveUserQuotaSummary", Status: 502, Body: `async-502-body`}
+		})
+		for range maxCheckFailures {
+			e.clk.Advance(2 * time.Minute)
+			e.p.Report(context.Background(), model.Attempt{Email: "a@x", Group: gem, Status: 200})
+			e.p.tasks.Wait()
+		}
+		got := e.st.account(t, "a@x")
+		eq(t, "状态", got.Status, model.StatusError)
+		eq(t, "状态说明", got.StatusDetail, "上次检查失败：retrieveUserQuotaSummary: HTTP 502")
+		eq(t, "status 事件", e.lastDetail(model.EventStatus), "a@x 状态变为「检查出错」：连续 3 次检查失败：retrieveUserQuotaSummary: HTTP 502")
+		if !strings.Contains(e.log.String(), "async-502-body") {
+			t.Fatalf("异步刷新失败进入 error 状态时，日志应保留原始响应体：%s", e.log.String())
+		}
+	})
 }
