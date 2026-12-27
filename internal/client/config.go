@@ -20,9 +20,10 @@ const (
 )
 
 type Config struct {
-	Server    string `json:"server"`
-	MachineID string `json:"machine_id"`
-	Name      string `json:"name,omitempty"`
+	Server        string `json:"server"`
+	MachineID     string `json:"machine_id"`
+	Name          string `json:"name,omitempty"`
+	UpstreamProxy string `json:"upstream_proxy,omitempty"` // 连接中心用的代理，空为直连
 }
 
 func Dir() string {

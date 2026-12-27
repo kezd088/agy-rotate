@@ -26,6 +26,7 @@ import (
 
 	"github.com/riba2534/agy-rotate/internal/certs"
 	"github.com/riba2534/agy-rotate/internal/model"
+	"github.com/riba2534/agy-rotate/internal/upstream"
 )
 
 // fakeRotator 按 accounts 顺序挑第一个不在 exclude 里的账号，令牌为 "tok-"+email。
@@ -1361,4 +1362,32 @@ func TestForwardRequestBodyLimitsAndErrors(t *testing.T) {
 			}
 		}
 	})
+}
+
+// 上游代理误指回本程序时要拒绝，否则每一跳都会再连一次自己。MITM 主机和普通隧道都要检查。
+func TestConnectRejectsLoop(t *testing.T) {
+	ca, err := certs.LoadOrCreate(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, &fakeRotator{}, func(http.ResponseWriter, *http.Request) {}, func(c *Config) {
+		c.CA = ca
+		c.Dial = func(context.Context, string, string) (net.Conn, error) {
+			t.Error("不应再向外拨号")
+			return nil, errors.New("unexpected dial")
+		}
+	})
+	dial, err := upstream.Dialer(h.srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, addr := range []string{certs.DailyHost + ":443", "other.example:443"} {
+		conn, err := dial(t.Context(), "tcp", addr)
+		if err == nil {
+			conn.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "508") {
+			t.Errorf("%s 应返回 508，得到 %v", addr, err)
+		}
+	}
 }

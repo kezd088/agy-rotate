@@ -29,6 +29,7 @@ import (
 	"github.com/riba2534/agy-rotate/internal/pool"
 	"github.com/riba2534/agy-rotate/internal/proxy"
 	"github.com/riba2534/agy-rotate/internal/store"
+	"github.com/riba2534/agy-rotate/internal/upstream"
 	"github.com/riba2534/agy-rotate/internal/web"
 )
 
@@ -186,6 +187,10 @@ func cmdServe(ctx context.Context, args []string) error {
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(log)
 
+	dial, err := upstream.Dialer(os.Getenv("AGY_ROTATE_UPSTREAM_PROXY"))
+	if err != nil {
+		return fmt.Errorf("AGY_ROTATE_UPSTREAM_PROXY: %w", err)
+	}
 	secret := strings.TrimSpace(os.Getenv("AGY_ROTATE_CLIENT_SECRET"))
 	if secret == "" {
 		return errors.New("缺少 AGY_ROTATE_CLIENT_SECRET：先在宿主机运行 agy-rotate setup")
@@ -218,6 +223,10 @@ func cmdServe(ctx context.Context, args []string) error {
 	}
 
 	api := googleapi.NewWithOAuthProfile(strings.TrimSpace(os.Getenv("AGY_ROTATE_CLIENT_ID")), secret)
+	if dial != nil {
+		api.HTTP = googleapi.NewHTTPClient(dial)
+		log.Info("已启用上游代理")
+	}
 	p, err := pool.New(st, api, pool.Config{}, log)
 	if err != nil {
 		return fmt.Errorf("初始化账号池: %w", err)
@@ -261,6 +270,7 @@ func cmdServe(ctx context.Context, args []string) error {
 			AllowedHosts:   allowedTargets,
 			SessionIdle:    sessionIdle,
 			PublicEnabled:  true,
+			Dial:           dial,
 			Log:            log,
 		})
 		if err != nil {
@@ -271,7 +281,7 @@ func cmdServe(ctx context.Context, args []string) error {
 
 	proxySrv := &http.Server{
 		Addr:              *proxyListen,
-		Handler:           proxy.New(proxy.Config{Rotator: p, CA: ca, Log: log}),
+		Handler:           proxy.New(proxy.Config{Rotator: p, CA: ca, Dial: dial, Log: log}),
 		ReadHeaderTimeout: 30 * time.Second,
 		IdleTimeout:       5 * time.Minute,
 	}

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -67,7 +68,7 @@ var (
 func New(clientSecret string) *Client {
 	return &Client{
 		ClientID:     ClientID,
-		HTTP:         newHTTPClient(),
+		HTTP:         NewHTTPClient(nil),
 		ClientSecret: clientSecret,
 		TokenURL:     "https://oauth2.googleapis.com/token",
 		AuthURL:      "https://accounts.google.com/o/oauth2/v2/auth",
@@ -76,10 +77,13 @@ func New(clientSecret string) *Client {
 	}
 }
 
-// newHTTPClient 返回 30 秒超时的客户端。不走环境代理：agy 的 HTTPS_PROXY 指向的正是本程序的代理。
-func newHTTPClient() *http.Client {
+// NewHTTPClient 返回 30 秒超时的客户端，dial 为 nil 时直连。不走环境代理：agy 的 HTTPS_PROXY 指向的正是本程序的代理。
+func NewHTTPClient(dial func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil
+	if dial != nil {
+		tr.DialContext = dial
+	}
 	return &http.Client{Timeout: 30 * time.Second, Transport: tr}
 }
 

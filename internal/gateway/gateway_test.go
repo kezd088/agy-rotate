@@ -650,3 +650,52 @@ func TestNewValidatesAtomicSettingsStore(t *testing.T) {
 		})
 	}
 }
+
+// 转发和隧道都要用配置的 Dial 出网，漏掉一条就会绕过上游代理。
+func TestGatewayUsesConfiguredDial(t *testing.T) {
+	machines := &fakeMachines{byHash: map[string]model.Machine{}}
+	token := registerTestMachine(machines)
+	var mu sync.Mutex
+	var dialed []string
+	g, err := New(Config{Rotator: fakeRotator{}, Machines: machines, PublicEnabled: true,
+		Dial: func(_ context.Context, _, addr string) (net.Conn, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			dialed = append(dialed, addr)
+			return nil, errors.New("上游代理不可用")
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(g.Handler())
+	t.Cleanup(srv.Close)
+	for _, tc := range []struct {
+		path   string
+		header map[string]string
+		want   string
+	}{
+		{"/gateway/v1/forward", map[string]string{"X-Agy-Target-Host": "daily-cloudcode-pa.googleapis.com", "X-Agy-Target-Path": "/v1internal:generateContent"}, "daily-cloudcode-pa.googleapis.com:443"},
+		{"/gateway/v1/tunnel", map[string]string{"X-Agy-Tunnel-Addr": "www.googleapis.com:443"}, "www.googleapis.com:443"},
+	} {
+		req, err := http.NewRequest(http.MethodPost, srv.URL+tc.path, strings.NewReader(`{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("X-Agy-Session", "s1")
+		for k, v := range tc.header {
+			req.Header.Set(k, v)
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		mu.Lock()
+		if resp.StatusCode != http.StatusBadGateway || len(dialed) == 0 || dialed[len(dialed)-1] != tc.want {
+			t.Errorf("%s：status=%d dialed=%v", tc.path, resp.StatusCode, dialed)
+		}
+		dialed = nil
+		mu.Unlock()
+	}
+}

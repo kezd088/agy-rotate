@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -515,5 +516,22 @@ func TestAgentRelayTunnelLifecycle(t *testing.T) {
 			}
 			waitDone(t, done, "relayTunnel exit after half-close")
 		})
+	}
+}
+
+func TestAgentUsesConfiguredDial(t *testing.T) {
+	var dialed atomic.Value
+	a, err := NewAgent(AgentConfig{Server: "https://gateway.example.test", Token: "t", Session: "s", CADir: t.TempDir(),
+		Dial: func(_ context.Context, _, addr string) (net.Conn, error) {
+			dialed.Store(addr)
+			return nil, errors.New("代理不可用")
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	a.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1internal:generateContent", strings.NewReader(`{}`)))
+	if rec.Code != http.StatusBadGateway || dialed.Load() != "gateway.example.test:443" {
+		t.Fatalf("status=%d dialed=%v", rec.Code, dialed.Load())
 	}
 }
