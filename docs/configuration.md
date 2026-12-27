@@ -16,10 +16,7 @@
 | `AGY_ROTATE_BOOTSTRAP_TOKEN` | `<bootstrap-token>` | 首次机器注册 token |
 | `AGY_ROTATE_SESSION_IDLE` | `30m` | 会话租约空闲时间 |
 | `AGY_ROTATE_ALLOWED_TARGETS` | `daily-cloudcode-pa.googleapis.com` | 允许转发的主机列表 |
-| `AGY_ROTATE_UPSTREAM_PROXY` | `http://127.0.0.1:19852` | 上游出网代理（支持 `http`/`https`/`socks5`/`socks5h`，空值或 `direct` 覆盖为直连；仅写入 `0600` `.env`，不进 `compose.yaml`） |
-| `AGY_ROTATE_FALLBACK_PROXY` | `socks5h://127.0.0.1:7890` | 备用上游出网代理（须与主代理同配；仅在主代理预写建连失败时回退） |
-
-> Docker 桥接网络提示：容器内的 `127.0.0.1` 指向容器自身，接入宿主机代理通常需使用 `host.docker.internal:<端口>`。若宿主机无法解析 `host.docker.internal`，首次执行 `agy-rotate setup` 时可先不带该参数（或带宿主机可达地址）完成 OAuth profile 探测，再重跑 `agy-rotate setup --upstream-proxy http://host.docker.internal:<端口>` 写入 `.env`。当代理域名同时解析到不可达 IPv6 与可达 IPv4 时，TCP 建连按 Go 标准 Happy Eyeballs 自动回落 IPv4；若 IPv6 已完成 TCP 握手但在 CONNECT 阶段静默挂起，则不会再试同一代理的 IPv4。
+| `AGY_ROTATE_UPSTREAM_PROXY` | `http://host.docker.internal:7890` | 上游代理，默认直连，见[上游代理](#上游代理) |
 
 ## 客户端变量
 
@@ -30,8 +27,22 @@
 | `AGY_ROTATE_BYPASS` | 当前 agy 进程绕过 shim |
 | `AGY_ROTATE_ALLOW_LOGOUT` | 设为 `1` 时允许执行 `agy logout`。默认由 shim 阻止，避免误清除本机 agy 的登录凭据；只拦命令行的 `agy logout`，不拦界面里的 `/logout` |
 | `AGY_ROTATE_SESSION_ID` | 为 shim 指定会话 ID |
-| `AGY_ROTATE_UPSTREAM_PROXY` | `client install`/`status` 和 `agent` 连接中心网关的上游代理（也可由 `client install --upstream-proxy` 写入 `0600` 客户端配置，`--upstream-proxy direct` 可覆盖） |
-| `AGY_ROTATE_FALLBACK_PROXY` | 连接中心网关的备用上游代理（须与主代理同配，主代理预写建连失败时回退） |
+
+## 上游代理
+
+服务端访问 Google 默认直连，也不读取 `HTTPS_PROXY`。需要经代理出网时，在部署目录的 `.env` 里加一行，再重建容器：
+
+```bash
+AGY_ROTATE_UPSTREAM_PROXY=http://host.docker.internal:7890
+```
+
+- 支持 `http://` 和 `https://` 代理，通过 CONNECT 建立隧道。推理、额度查询、账号刷新和 TCP 隧道都走它。
+- 需要认证时写成 `http://用户:密码@主机:端口`，用户名和密码里的特殊字符（包括 `$`）要做 URL 编码。
+- 代理不可用时请求直接失败，不会改走直连。
+- 容器里的 `127.0.0.1` 是容器自己。宿主机上的代理用 `host.docker.internal`，Linux 上没有这个名字时用宿主机的网桥地址。
+- 重新运行 `agy-rotate setup` 会保留这一行。`setup` 自己探测 OAuth client 时仍然直连。
+
+远程客户端连接中心也可以经代理：`client install --upstream-proxy http://127.0.0.1:7890`。地址保存在客户端配置里，重新安装时要再传一次，中心地址必须是 HTTPS。它只影响到中心的连接。
 
 ## 可选的终端 endpoint
 

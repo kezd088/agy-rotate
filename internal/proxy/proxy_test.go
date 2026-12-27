@@ -21,11 +21,13 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/riba2534/agy-rotate/internal/certs"
 	"github.com/riba2534/agy-rotate/internal/model"
+	"github.com/riba2534/agy-rotate/internal/upstream"
 )
 
 // fakeRotator 按 accounts 顺序挑第一个不在 exclude 里的账号，令牌为 "tok-"+email。
@@ -1361,4 +1363,34 @@ func TestForwardRequestBodyLimitsAndErrors(t *testing.T) {
 			}
 		}
 	})
+}
+
+// 上游代理误指回本程序时要拒绝，否则每一跳都会再连一次自己。
+func TestTunnelRejectsLoop(t *testing.T) {
+	var h *harness
+	var dials atomic.Int32
+	h = newHarness(t, &fakeRotator{}, func(http.ResponseWriter, *http.Request) {}, func(c *Config) {
+		c.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dials.Add(1)
+			dial, err := upstream.Dialer(h.srv.URL)
+			if err != nil {
+				return nil, err
+			}
+			return dial(ctx, network, addr)
+		}
+	})
+	conn, err := net.Dial("tcp", h.srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	io.WriteString(conn, "CONNECT other.example:443 HTTP/1.1\r\nHost: other.example:443\r\n\r\n")
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusBadGateway || dials.Load() != 1 {
+		t.Fatalf("status=%d，拨号 %d 次", resp.StatusCode, dials.Load())
+	}
 }

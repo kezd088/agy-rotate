@@ -31,6 +31,7 @@ type AgentConfig struct {
 	CADir   string
 	Log     *slog.Logger
 	HTTP    *http.Client
+	Dial    func(ctx context.Context, network, addr string) (net.Conn, error) // 默认 HTTP 连接中心用，nil 为直连
 }
 
 type Agent struct {
@@ -65,7 +66,7 @@ func NewAgent(cfg AgentConfig) (*Agent, error) {
 		cfg.Log = slog.Default()
 	}
 	if cfg.HTTP == nil {
-		cfg.HTTP = &http.Client{Timeout: 0, Transport: &http.Transport{Proxy: nil, ForceAttemptHTTP2: true, ResponseHeaderTimeout: 10 * time.Minute, IdleConnTimeout: 90 * time.Second}}
+		cfg.HTTP = &http.Client{Timeout: 0, Transport: &http.Transport{Proxy: nil, DialContext: cfg.Dial, ForceAttemptHTTP2: true, ResponseHeaderTimeout: 10 * time.Minute, IdleConnTimeout: 90 * time.Second}}
 	}
 	ca, err := certs.LoadOrCreate(cfg.CADir)
 	if err != nil {
@@ -79,10 +80,6 @@ func (a *Agent) ListenAndServe(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return a.ServeListener(ctx, ln)
-}
-
-func (a *Agent) ServeListener(ctx context.Context, ln net.Listener) error {
 	// The first line is intentionally machine-readable for the shim.
 	fmt.Printf("AGY_ROTATE_AGENT_LISTEN=%s\n", ln.Addr().String())
 	return a.serve(ctx, ln)
