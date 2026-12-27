@@ -21,7 +21,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1365,32 +1364,30 @@ func TestForwardRequestBodyLimitsAndErrors(t *testing.T) {
 	})
 }
 
-// 上游代理误指回本程序时要拒绝，否则每一跳都会再连一次自己。
-func TestTunnelRejectsLoop(t *testing.T) {
-	var h *harness
-	var dials atomic.Int32
-	h = newHarness(t, &fakeRotator{}, func(http.ResponseWriter, *http.Request) {}, func(c *Config) {
-		c.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			dials.Add(1)
-			dial, err := upstream.Dialer(h.srv.URL)
-			if err != nil {
-				return nil, err
-			}
-			return dial(ctx, network, addr)
+// 上游代理误指回本程序时要拒绝，否则每一跳都会再连一次自己。MITM 主机和普通隧道都要检查。
+func TestConnectRejectsLoop(t *testing.T) {
+	ca, err := certs.LoadOrCreate(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, &fakeRotator{}, func(http.ResponseWriter, *http.Request) {}, func(c *Config) {
+		c.CA = ca
+		c.Dial = func(context.Context, string, string) (net.Conn, error) {
+			t.Error("不应再向外拨号")
+			return nil, errors.New("unexpected dial")
 		}
 	})
-	conn, err := net.Dial("tcp", h.srv.Listener.Addr().String())
+	dial, err := upstream.Dialer(h.srv.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(5 * time.Second))
-	io.WriteString(conn, "CONNECT other.example:443 HTTP/1.1\r\nHost: other.example:443\r\n\r\n")
-	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp.StatusCode != http.StatusBadGateway || dials.Load() != 1 {
-		t.Fatalf("status=%d，拨号 %d 次", resp.StatusCode, dials.Load())
+	for _, addr := range []string{certs.DailyHost + ":443", "other.example:443"} {
+		conn, err := dial(t.Context(), "tcp", addr)
+		if err == nil {
+			conn.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "508") {
+			t.Errorf("%s 应返回 508，得到 %v", addr, err)
+		}
 	}
 }

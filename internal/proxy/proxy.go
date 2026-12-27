@@ -140,6 +140,11 @@ func loopbackHost(host string) bool {
 }
 
 func (p *proxy) connect(w http.ResponseWriter, r *http.Request) {
+	if slices.Contains(r.Header.Values("Via"), upstream.LoopMarker) {
+		p.log.Warn("上游代理指回了本程序，拒绝连接", "host", r.Host)
+		writeError(w, http.StatusLoopDetected, "FAILED_PRECONDITION", "agy-rotate: 上游代理指回了本程序")
+		return
+	}
 	host, port, err := net.SplitHostPort(r.Host)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "agy-rotate: CONNECT 目标缺少端口")
@@ -183,11 +188,6 @@ func (p *proxy) mitm(w http.ResponseWriter, r *http.Request, host string) {
 
 // tunnel 把 CONNECT 原样转成 TCP 隧道。
 func (p *proxy) tunnel(w http.ResponseWriter, r *http.Request) {
-	if slices.Contains(r.Header.Values("Via"), upstream.LoopMarker) {
-		p.log.Warn("上游代理指回了本程序，拒绝隧道", "host", r.Host)
-		writeError(w, http.StatusLoopDetected, "FAILED_PRECONDITION", "agy-rotate: 上游代理指回了本程序")
-		return
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	up, err := p.cfg.Dial(ctx, "tcp", r.Host)
 	cancel()

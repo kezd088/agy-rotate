@@ -66,7 +66,12 @@ func NewAgent(cfg AgentConfig) (*Agent, error) {
 		cfg.Log = slog.Default()
 	}
 	if cfg.HTTP == nil {
-		cfg.HTTP = &http.Client{Timeout: 0, Transport: &http.Transport{Proxy: nil, DialContext: cfg.Dial, ForceAttemptHTTP2: true, ResponseHeaderTimeout: 10 * time.Minute, IdleConnTimeout: 90 * time.Second}}
+		tr := &http.Transport{Proxy: nil, ForceAttemptHTTP2: true, ResponseHeaderTimeout: 10 * time.Minute, IdleConnTimeout: 90 * time.Second}
+		if cfg.Dial != nil {
+			// 代理可能先答应 CONNECT，出口却不通，要限制和中心握手的时间。
+			tr.DialContext, tr.TLSHandshakeTimeout = cfg.Dial, 15*time.Second
+		}
+		cfg.HTTP = &http.Client{Timeout: 0, Transport: tr}
 	}
 	ca, err := certs.LoadOrCreate(cfg.CADir)
 	if err != nil {
