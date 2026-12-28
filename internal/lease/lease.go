@@ -72,6 +72,10 @@ type Scheduler struct {
 	log      *slog.Logger
 	mu       sync.Mutex
 	entries  map[key]entry
+
+	// persistMu 串行化会话落盘：每次写入都在它之下重新取内存里的最新绑定，
+	// 所以并发写入时最后落盘的一定是最新状态。需要同时持有时先拿它再拿 mu。
+	persistMu sync.Mutex
 }
 
 var _ model.Rotator = (*Scheduler)(nil)
@@ -131,7 +135,7 @@ func (s *Scheduler) Pick(ctx context.Context, group model.Group, exclude []strin
 				s.touch(id, group, e, now)
 				return l, nil
 			}
-			s.releaseKey(k, e.email, now)
+			s.releaseKey(k, e.email)
 		} else if _, skip := excluded[e.email]; !skip {
 			// 没有指定账号接口时仍尝试基础池，避免破坏自定义 Rotator。
 			l, err := s.base.Pick(ctx, group, exclude)
@@ -142,7 +146,7 @@ func (s *Scheduler) Pick(ctx context.Context, group model.Group, exclude []strin
 				s.touch(id, group, e, now)
 				return l, nil
 			}
-			s.releaseKey(k, e.email, now)
+			s.releaseKey(k, e.email)
 		}
 	}
 
@@ -163,7 +167,7 @@ func (s *Scheduler) Pick(ctx context.Context, group model.Group, exclude []strin
 	}
 	s.entries[k] = e
 	s.mu.Unlock()
-	s.persist(id, group, e, false)
+	s.persist(k)
 	return l, nil
 }
 
@@ -187,7 +191,7 @@ func (s *Scheduler) Report(ctx context.Context, at model.Attempt) bool {
 		}
 		s.mu.Unlock()
 		if exists && e.email == at.Email {
-			s.persist(id, at.Group, e, true)
+			s.persist(k)
 		}
 	} else {
 		s.mu.Lock()
@@ -199,7 +203,7 @@ func (s *Scheduler) Report(ctx context.Context, at model.Attempt) bool {
 		}
 		s.mu.Unlock()
 		if updated {
-			s.persist(id, at.Group, e, false)
+			s.persist(k)
 		}
 	}
 	return switchAccount
@@ -210,7 +214,7 @@ func (s *Scheduler) Release(machineID, sessionID string, group model.Group) {
 	if machineID == "" || sessionID == "" || group == "" {
 		return
 	}
-	s.releaseKey(key{machine: machineID, session: sessionID, group: group}, "", s.now())
+	s.releaseKey(key{machine: machineID, session: sessionID, group: group}, "")
 }
 
 // ReleaseMachine 立即清除该机器在内存中的全部会话租约。
@@ -239,11 +243,11 @@ func (s *Scheduler) touch(id Identity, group model.Group, e entry, now time.Time
 	cur.requests++
 	s.entries[k] = cur
 	s.mu.Unlock()
-	s.persist(id, group, cur, false)
+	s.persist(k)
 }
 
 // releaseKey 释放指定租约；email 非空时仅在当前绑定仍是该账号时才删除，避免延迟失败误删新绑定。
-func (s *Scheduler) releaseKey(k key, email string, now time.Time) {
+func (s *Scheduler) releaseKey(k key, email string) {
 	s.mu.Lock()
 	cur, ok := s.entries[k]
 	released := ok && (email == "" || cur.email == email)
@@ -251,10 +255,8 @@ func (s *Scheduler) releaseKey(k key, email string, now time.Time) {
 		delete(s.entries, k)
 	}
 	s.mu.Unlock()
-	if released && s.store != nil {
-		if err := s.store.ReleaseGatewaySession(context.Background(), k.machine, k.session, k.group, now); err != nil {
-			s.log.Warn("lease: 持久化会话释放失败", "machine", k.machine, "err", err)
-		}
+	if released {
+		s.persist(k)
 	}
 }
 
@@ -266,16 +268,25 @@ func (s *Scheduler) expireLocked(now time.Time) {
 	}
 }
 
-func (s *Scheduler) persist(id Identity, group model.Group, e entry, released bool) {
+// persist 把会话的最新绑定写入 Store；内存里已经没有这个会话时记为已释放。
+func (s *Scheduler) persist(k key) {
 	if s.store == nil {
 		return
 	}
-	g := model.GatewaySession{MachineID: id.MachineID, SessionID: id.SessionID, Group: group,
-		Email: e.email, CreatedAt: e.createdAt, LastSeenAt: e.lastSeenAt, RequestCount: e.requests}
-	if released {
-		g.ReleasedAt = s.now()
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+	s.mu.Lock()
+	e, ok := s.entries[k]
+	s.mu.Unlock()
+	var err error
+	if ok {
+		err = s.store.UpsertGatewaySession(context.Background(), model.GatewaySession{
+			MachineID: k.machine, SessionID: k.session, Group: k.group, Email: e.email,
+			CreatedAt: e.createdAt, LastSeenAt: e.lastSeenAt, RequestCount: e.requests})
+	} else {
+		err = s.store.ReleaseGatewaySession(context.Background(), k.machine, k.session, k.group, s.now())
 	}
-	if err := s.store.UpsertGatewaySession(context.Background(), g); err != nil {
-		s.log.Warn("lease: 持久化会话失败", "machine", id.MachineID, "err", err)
+	if err != nil {
+		s.log.Warn("lease: 持久化会话失败", "machine", k.machine, "released", !ok, "err", err)
 	}
 }

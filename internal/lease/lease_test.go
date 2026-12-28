@@ -146,8 +146,8 @@ func TestSchedulerReleasesOnAccountFailure(t *testing.T) {
 	if !s.Report(ctx, model.Attempt{Email: "a@example.com", Group: model.Group3P, Status: 429}) {
 		t.Fatal("expected Report to signal account switch")
 	}
-	if got := st.upserts[len(st.upserts)-1]; got.ReleasedAt.IsZero() {
-		t.Fatalf("expected released session to be persisted, got=%+v", got)
+	if st.releases != 1 {
+		t.Fatalf("expected released session to be persisted, releases=%d", st.releases)
 	}
 	if _, err := s.Pick(ctx, model.Group3P, nil); err != nil {
 		t.Fatal(err)
@@ -456,6 +456,9 @@ func TestSchedulerDelayedLeaseForFailurePreservesNewBinding(t *testing.T) {
 	base.mu.Lock()
 	base.pickErr = model.ErrNoAccount
 	base.mu.Unlock()
+	st.mu.Lock()
+	before := st.releases // 请求 2 换号时已经释放过旧绑定
+	st.mu.Unlock()
 	close(finishOld)
 	if err := <-oldErrCh; !errors.Is(err, model.ErrNoAccount) {
 		t.Fatalf("期望旧请求回退得到 ErrNoAccount，得到 %v", err)
@@ -464,8 +467,8 @@ func TestSchedulerDelayedLeaseForFailurePreservesNewBinding(t *testing.T) {
 	st.mu.Lock()
 	releases := st.releases
 	st.mu.Unlock()
-	if releases != 0 {
-		t.Fatalf("旧账号 LeaseFor 延迟失败不应持久化释放新绑定，releases=%d", releases)
+	if releases != before {
+		t.Fatalf("旧账号 LeaseFor 延迟失败不应持久化释放新绑定，releases=%d，之前 %d", releases, before)
 	}
 	s.mu.Lock()
 	gotEntry, ok := s.entries[k]
@@ -490,8 +493,8 @@ func TestSchedulerDelayedLeaseForFailurePreservesNewBinding(t *testing.T) {
 	st.mu.Lock()
 	releases = st.releases
 	st.mu.Unlock()
-	if releases != 1 {
-		t.Fatalf("显式 Release 应持久化释放一次，releases=%d", releases)
+	if releases != before+1 {
+		t.Fatalf("显式 Release 应持久化释放一次，releases=%d，之前 %d", releases, before)
 	}
 	s.mu.Lock()
 	_, ok = s.entries[k]
@@ -552,4 +555,282 @@ func TestSchedulerReleaseMachineClearsAllEntriesForMachine(t *testing.T) {
 	if accounts.calls != 1 || base.picks != 5 {
 		t.Fatalf("accounts.calls=%d base.picks=%d，期望 1 和 5", accounts.calls, base.picks)
 	}
+}
+
+type blockingSessionStore struct {
+	mu       sync.Mutex
+	sessions map[key]model.GatewaySession
+	upserts  []model.GatewaySession
+	releases int
+	onUpsert func(model.GatewaySession)
+}
+
+func newBlockingSessionStore() *blockingSessionStore {
+	return &blockingSessionStore{sessions: make(map[key]model.GatewaySession)}
+}
+
+func (s *blockingSessionStore) GetGatewaySession(_ context.Context, m, sid string, g model.Group) (model.GatewaySession, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.sessions[key{machine: m, session: sid, group: g}]
+	if !ok {
+		return model.GatewaySession{}, model.ErrNotFound
+	}
+	return v, nil
+}
+
+func (s *blockingSessionStore) UpsertGatewaySession(_ context.Context, g model.GatewaySession) error {
+	s.mu.Lock()
+	fn := s.onUpsert
+	s.mu.Unlock()
+	if fn != nil {
+		fn(g)
+	}
+	s.mu.Lock()
+	s.upserts = append(s.upserts, g)
+	s.sessions[key{machine: g.MachineID, session: g.SessionID, group: g.Group}] = g
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *blockingSessionStore) ReleaseGatewaySession(_ context.Context, m, sid string, g model.Group, at time.Time) error {
+	k := key{machine: m, session: sid, group: g}
+	s.mu.Lock()
+	s.releases++
+	if cur, ok := s.sessions[k]; ok {
+		cur.ReleasedAt = at
+		s.sessions[k] = cur
+	}
+	s.mu.Unlock()
+	return nil
+}
+
+func waitUntil(t *testing.T, desc string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("等待条件超时：%s", desc)
+}
+
+func waitEntered(t *testing.T, entered <-chan struct{}, done <-chan error, desc string) {
+	t.Helper()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("%s 提前退出：%v", desc, err)
+	case <-time.After(5 * time.Second):
+		t.Fatalf("等待超时：%s", desc)
+	}
+}
+
+func blockNextUpsert(t *testing.T, st *blockingSessionStore, match func(model.GatewaySession) bool) (entered <-chan struct{}, unblock func()) {
+	t.Helper()
+	in := make(chan struct{})
+	rel := make(chan struct{})
+	unblock = sync.OnceFunc(func() { close(rel) })
+	t.Cleanup(unblock)
+	var once sync.Once
+	st.mu.Lock()
+	st.onUpsert = func(g model.GatewaySession) {
+		if match(g) {
+			once.Do(func() {
+				close(in)
+				<-rel
+			})
+		}
+	}
+	st.mu.Unlock()
+	return in, unblock
+}
+
+func TestSchedulerOrderedPersistPreventsResurrectAndCountRollback(t *testing.T) {
+	t.Run("release_wins_over_queued_and_inflight_upsert", func(t *testing.T) {
+		st := newBlockingSessionStore()
+		now := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+		s, err := New(Config{Base: &fakeRot{pickEmail: "a@example.com"}, Accounts: &fakeAccounts{}, Store: st, Now: func() time.Time { return now }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := WithIdentity(context.Background(), Identity{MachineID: "m", SessionID: "s"})
+		k := key{machine: "m", session: "s", group: model.GroupGemini}
+
+		inFirst, unblock := blockNextUpsert(t, st, func(g model.GatewaySession) bool { return g.RequestCount == 1 })
+		firstDone := make(chan error, 1)
+		go func() {
+			_, err := s.Pick(ctx, model.GroupGemini, nil)
+			firstDone <- err
+		}()
+		waitEntered(t, inFirst, firstDone, "first Pick")
+
+		// 第一笔 Pick 写库期间，第二笔 Pick（计数升到 2 并在 persistMu 外排队）随后被 Release 取代。
+		secondDone := make(chan error, 1)
+		go func() {
+			_, err := s.Pick(ctx, model.GroupGemini, nil)
+			secondDone <- err
+		}()
+		waitUntil(t, "second pick updated memory to requests=2", func() bool {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			return s.entries[k].requests == 2
+		})
+
+		relDone := make(chan struct{})
+		go func() {
+			s.Release("m", "s", model.GroupGemini)
+			close(relDone)
+		}()
+		waitUntil(t, "release removed in-memory entry", func() bool {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			_, ok := s.entries[k]
+			return !ok
+		})
+
+		unblock()
+		if err := <-firstDone; err != nil {
+			t.Fatalf("first Pick failed: %v", err)
+		}
+		if err := <-secondDone; err != nil {
+			t.Fatalf("second Pick failed: %v", err)
+		}
+		<-relDone
+
+		got, err := st.GetGatewaySession(context.Background(), "m", "s", model.GroupGemini)
+		if err != nil {
+			t.Fatalf("GetGatewaySession: %v", err)
+		}
+		if got.ReleasedAt.IsZero() {
+			t.Fatalf("已释放会话不应被旧 Pick 复活：got=%+v upserts=%+v", got, st.upserts)
+		}
+		if len(st.upserts) != 1 {
+			t.Fatalf("被 Release 取代的旧 Pick 应跳过写库，期望 1 次 upsert，实际 %d: %+v", len(st.upserts), st.upserts)
+		}
+	})
+
+	t.Run("request_count_never_rolls_back", func(t *testing.T) {
+		st := newBlockingSessionStore()
+		s, err := New(Config{Base: &fakeRot{pickEmail: "a@example.com"}, Accounts: &fakeAccounts{}, Store: st, Now: time.Now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := WithIdentity(context.Background(), Identity{MachineID: "m", SessionID: "s"})
+		k := key{machine: "m", session: "s", group: model.GroupGemini}
+
+		inFirst, unblock := blockNextUpsert(t, st, func(g model.GatewaySession) bool { return g.RequestCount == 1 })
+		done1 := make(chan error, 1)
+		go func() {
+			_, err := s.Pick(ctx, model.GroupGemini, nil)
+			done1 <- err
+		}()
+		waitEntered(t, inFirst, done1, "first Pick")
+
+		done2 := make(chan error, 1)
+		go func() {
+			_, err := s.Pick(ctx, model.GroupGemini, nil)
+			done2 <- err
+		}()
+		waitUntil(t, "second pick updated memory to requests=2", func() bool {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			return s.entries[k].requests == 2
+		})
+
+		done3 := make(chan error, 1)
+		go func() {
+			_, err := s.Pick(ctx, model.GroupGemini, nil)
+			done3 <- err
+		}()
+		waitUntil(t, "third pick updated memory to requests=3", func() bool {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			return s.entries[k].requests == 3
+		})
+
+		unblock()
+		for i, ch := range []chan error{done1, done2, done3} {
+			if err := <-ch; err != nil {
+				t.Fatalf("pick %d failed: %v", i+1, err)
+			}
+		}
+
+		got, err := st.GetGatewaySession(context.Background(), "m", "s", model.GroupGemini)
+		if err != nil {
+			t.Fatalf("GetGatewaySession: %v", err)
+		}
+		if got.RequestCount != 3 {
+			t.Fatalf("请求计数不应回退：want=3 got=%d upserts=%+v", got.RequestCount, st.upserts)
+		}
+	})
+
+	t.Run("stale_switch_release_does_not_overwrite_new_binding", func(t *testing.T) {
+		base := &fakeRot{pickEmail: "a@example.com", reportSwitch: true}
+		st := newBlockingSessionStore()
+		s, err := New(Config{Base: base, Accounts: &fakeAccounts{}, Store: st, Now: time.Now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := WithIdentity(context.Background(), Identity{MachineID: "m", SessionID: "s"})
+		k := key{machine: "m", session: "s", group: model.GroupGemini}
+
+		// 先把账号 A 的请求计数推进到 2，验证切换到 B 后重新从 1 开始且不被旧换号覆盖。
+		if _, err := s.Pick(ctx, model.GroupGemini, nil); err != nil {
+			t.Fatal(err)
+		}
+		inSecond, unblock := blockNextUpsert(t, st, func(g model.GatewaySession) bool { return g.Email == "a@example.com" && g.RequestCount == 2 })
+		doneA := make(chan error, 1)
+		go func() {
+			_, err := s.Pick(ctx, model.GroupGemini, nil)
+			doneA <- err
+		}()
+		waitEntered(t, inSecond, doneA, "second Pick A")
+
+		repDone := make(chan bool, 1)
+		go func() {
+			repDone <- s.Report(ctx, model.Attempt{Email: "a@example.com", Group: model.GroupGemini, Status: 429})
+		}()
+		waitUntil(t, "report removed old binding", func() bool {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			_, ok := s.entries[k]
+			return !ok
+		})
+
+		base.mu.Lock()
+		base.pickEmail = "b@example.com"
+		base.mu.Unlock()
+		doneB := make(chan error, 1)
+		go func() {
+			_, err := s.Pick(ctx, model.GroupGemini, nil)
+			doneB <- err
+		}()
+		waitUntil(t, "new pick bound b@example.com", func() bool {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			return s.entries[k].email == "b@example.com"
+		})
+
+		unblock()
+		if err := <-doneA; err != nil {
+			t.Fatalf("pick A failed: %v", err)
+		}
+		if !<-repDone {
+			t.Fatal("Report 应触发换号")
+		}
+		if err := <-doneB; err != nil {
+			t.Fatalf("pick B failed: %v", err)
+		}
+
+		got, err := st.GetGatewaySession(context.Background(), "m", "s", model.GroupGemini)
+		if err != nil {
+			t.Fatalf("GetGatewaySession: %v", err)
+		}
+		if got.Email != "b@example.com" || got.RequestCount != 1 || !got.ReleasedAt.IsZero() {
+			t.Fatalf("新租约应从 1 重新计数且不被旧换号覆盖：got=%+v upserts=%+v", got, st.upserts)
+		}
+	})
 }
