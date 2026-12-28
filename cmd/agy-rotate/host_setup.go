@@ -135,6 +135,9 @@ func cmdSetup(ctx context.Context, args []string) error {
 		env["AGY_ROTATE_REMOTE_ENABLED"] = "false"
 		// 清掉 .env 里原来的中心地址，否则 compose.yaml 和本机命令会继续指向旧中心。
 		// 只认命令行传入的 --public-url，不沿用 shell 环境变量里的旧地址。
+		if old := env["AGY_ROTATE_PUBLIC_URL"]; old != "" {
+			fmt.Printf("已清除 .env 里的公开地址 %s，以后恢复中心模式要重新带上 --public-url\n", old)
+		}
 		delete(env, "AGY_ROTATE_PUBLIC_URL")
 		if publicFlagSet {
 			public, err := normalizePublicURL(*publicURL)
