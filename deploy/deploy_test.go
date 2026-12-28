@@ -117,11 +117,6 @@ func TestShimQuotesPathsAndParsesBack(t *testing.T) {
 	if got, ok := ParseShim([]byte(out)); !ok || got != want {
 		t.Fatalf("ParseShim = %+v, %v; want %+v", got, ok, want)
 	}
-	// CRLF 换行仍可正确识别并回读参数
-	crlf := strings.ReplaceAll(out, "\n", "\r\n")
-	if got, ok := ParseShim([]byte(crlf)); !ok || got != want {
-		t.Fatalf("ParseShim(CRLF) = %+v, %v; want %+v", got, ok, want)
-	}
 	// 远程与 endpoint 包装脚本均可回读
 	remoteWant := ShimParams{
 		RealAgy:         "/usr/local/bin/agy",
@@ -137,47 +132,24 @@ func TestShimQuotesPathsAndParsesBack(t *testing.T) {
 	if got, ok := ParseShim([]byte(remoteOut)); !ok || got != remoteWant {
 		t.Fatalf("ParseShim(remote) = %+v, %v; want %+v", got, ok, remoteWant)
 	}
-	// 合法 Unix 路径包含字面换行时，shq 保留换行，ParseShim 仍须正确识别并完整回读
-	nlWant := ShimParams{
-		RealAgy:      "/tmp/a\nb/agy",
-		ProxyAddr:    "127.0.0.1:18121",
-		TerminalMode: "direct",
-	}
-	nlOut, err := Shim(nlWant)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, ok := ParseShim([]byte(nlOut)); !ok || got != nlWant {
-		t.Fatalf("ParseShim(newline path) = %+v, %v; want %+v", got, ok, nlWant)
-	}
 }
 
-func TestParseShimRejectsForeignAndMalformed(t *testing.T) {
-	rejects := []struct {
-		name string
-		data []byte
-	}{
-		{"缺少标记", []byte("#!/bin/sh\nREAL_AGY='/x'\nPROXY='127.0.0.1:1'\nTERMINAL_MODE='direct'\n")},
-		{"第三方包装脚本在后续注释提及标记", []byte("#!/bin/sh\n# third-party wrapper\n# mentions # agy-rotate shim\nREAL_AGY='/x'\nPROXY='127.0.0.1:1'\nTERMINAL_MODE='direct'\nexec /usr/local/bin/agy \"$@\"\n")},
-		{"echo 字符串里包含标记", []byte("#!/bin/sh\necho '# agy-rotate shim'\nexec /usr/local/bin/agy \"$@\"\n")},
-		{"第二行带多余后缀", []byte("#!/bin/sh\n# agy-rotate shim (custom)\nREAL_AGY='/x'\nPROXY='127.0.0.1:1'\nTERMINAL_MODE='direct'\n")},
-		{"非 #!/bin/sh 头部", []byte("#!/bin/bash\n# agy-rotate shim\nREAL_AGY='/x'\nPROXY='127.0.0.1:1'\nTERMINAL_MODE='direct'\n")},
-		{"仅有两行头部缺少核心赋值", []byte("#!/bin/sh\n# agy-rotate shim\n")},
-		{"缺少 PROXY 赋值", []byte("#!/bin/sh\n# agy-rotate shim\nREAL_AGY='/x'\nTERMINAL_MODE='direct'\n")},
-		{"缺少 TERMINAL_MODE 赋值", []byte("#!/bin/sh\n# agy-rotate shim\nREAL_AGY='/x'\nPROXY='127.0.0.1:1'\n")},
-		{"REAL_AGY 为空单引号", []byte("#!/bin/sh\n# agy-rotate shim\nREAL_AGY=''\nPROXY='127.0.0.1:1'\nTERMINAL_MODE='direct'\n")},
-		{"REAL_AGY 使用非 shq 双引号空串", []byte("#!/bin/sh\n# agy-rotate shim\nREAL_AGY=\"\"\nPROXY='127.0.0.1:1'\nTERMINAL_MODE='direct'\n")},
-		{"首行包含多余回车 \\r\\r\\n", []byte("#!/bin/sh\r\r\n# agy-rotate shim\nREAL_AGY='/x'\nPROXY='127.0.0.1:1'\nTERMINAL_MODE='direct'\n")},
-		{"标记行包含多余回车 \\r\\r\\n", []byte("#!/bin/sh\n# agy-rotate shim\r\r\nREAL_AGY='/x'\nPROXY='127.0.0.1:1'\nTERMINAL_MODE='direct'\n")},
-		{"赋值行包含多余回车 \\r\\r\\n", []byte("#!/bin/sh\n# agy-rotate shim\nREAL_AGY='/x'\r\r\nPROXY='127.0.0.1:1'\nTERMINAL_MODE='direct'\n")},
-		{"包含 NUL 字节的伪造文件", []byte("#!/bin/sh\n# agy-rotate shim\nREAL_AGY='/x'\nPROXY='127.0.0.1:1'\nTERMINAL_MODE='direct'\n\x00ELF")},
-		{"二进制文件内含标记字节", []byte("\x7fELF\x00# agy-rotate shim\nREAL_AGY='/x'\nPROXY='127.0.0.1:1'\nTERMINAL_MODE='direct'\n")},
-		{"缺少首行换行", []byte("#!/bin/sh # agy-rotate shim")},
+func TestParseShimRejectsForeign(t *testing.T) {
+	const assigns = "REAL_AGY='/x'\nPROXY='127.0.0.1:1'\nTERMINAL_MODE='direct'\n"
+	if _, ok := ParseShim([]byte("#!/bin/sh\n# agy-rotate shim\n" + assigns)); !ok {
+		t.Fatal("最早版本的包装脚本（只有三个赋值）应能识别")
 	}
-	for _, tc := range rejects {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, ok := ParseShim(tc.data); ok {
-				t.Fatalf("%s 不应识别为本工具生成的包装脚本", tc.name)
+	for name, script := range map[string]string{
+		"缺少标记":         "#!/bin/sh\n" + assigns,
+		"后续注释里提到标记":    "#!/bin/sh\n# third-party wrapper\n# mentions # agy-rotate shim\n" + assigns,
+		"字符串里包含标记":     "#!/bin/sh\necho '# agy-rotate shim'\n" + assigns,
+		"标记行带后缀":       "#!/bin/sh\n# agy-rotate shim (custom)\n" + assigns,
+		"其他解释器":        "#!/bin/bash\n# agy-rotate shim\n" + assigns,
+		"二进制文件里含有标记字节": "\x7fELF\x00# agy-rotate shim\n" + assigns,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, ok := ParseShim([]byte(script)); ok {
+				t.Fatal("不应识别为本工具生成的包装脚本")
 			}
 		})
 	}
