@@ -1,9 +1,12 @@
 package pool
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -192,5 +195,131 @@ func TestRemoveAccountWriteFailure(t *testing.T) {
 				eq(t, "仅一次删除事件", len(s.Events), 4)
 			}
 		})
+	}
+}
+
+// pauseBatchStore 在提交前暂停写入，模拟 SQLite 等待写锁。
+type pauseBatchStore struct {
+	*fakeStore
+	entered chan struct{}
+	resume  chan struct{}
+}
+
+func (s *pauseBatchStore) UpsertAccounts(ctx context.Context, batch []model.Account) error {
+	close(s.entered)
+	<-s.resume
+	return s.fakeStore.UpsertAccounts(ctx, batch)
+}
+
+func TestImportPublishesAfterCommit(t *testing.T) {
+	ctx := t.Context()
+	st := &pauseBatchStore{newFakeStore(), make(chan struct{}), make(chan struct{})}
+	st.accounts["z"] = acct("z", pro(1, 1))
+	clk := &clock{t: t0}
+	p, err := New(st, newFakeAPI(clk), Config{Now: clk.Now}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.gap = 0
+	t.Cleanup(p.shutdown)
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.Import(ctx, []model.ImportItem{{Email: "z", Note: "new"}, {Email: "a", RefreshToken: rtPrefix + "a"}})
+		done <- err
+	}()
+	select {
+	case <-st.entered:
+	case err := <-done:
+		t.Fatalf("没有写入整批: %v", err)
+	case <-time.After(5 * time.Second):
+		close(st.resume)
+		t.Fatal("等待整批写入超时")
+	}
+	if !p.mu.TryLock() {
+		close(st.resume)
+		t.Fatal("数据库写入不应占用账号池主锁")
+	}
+	orig := p.accounts["z"]
+	note := orig.Note
+	p.mu.Unlock()
+	// 写入挂起时，元数据请求只应选到原有账号。
+	lease, pickErr := p.Pick(ctx, "", nil)
+	close(st.resume)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if pickErr != nil {
+		t.Fatal(pickErr)
+	}
+	p.tasks.Wait()
+	eq(t, "只看到原账号", lease.Email, "z")
+	eq(t, "原备注未变", note, "")
+	eq(t, "原实例保留", orig == p.accounts["z"], true)
+	eq(t, "提交后更新备注", orig.Note, "new")
+	eq(t, "提交后新增账号", p.accounts["a"] != nil, true)
+}
+
+func TestImportPrecheckWriteFailure(t *testing.T) {
+	ctx := t.Context()
+	d := newControlDB(t, "old")
+	d.api.clk.Advance(2 * time.Hour)
+	d.api.newRT["old"] = rtPrefix + "old#new"
+	p := d.pool()
+	items := []model.ImportItem{{Email: "old", Note: "new"}, {Email: "b", RefreshToken: rtPrefix + "b"}}
+	before := *p.accounts["old"]
+	restore := d.reject("INSERT ON accounts WHEN NEW.email='b'")
+	if _, err := p.Import(ctx, items); err == nil {
+		t.Fatal("应返回保存错误")
+	}
+	eq(t, "预检不提前更新旧账号", *p.accounts["old"] == before, true)
+	eq(t, "预检不单独落盘", reflect.DeepEqual(*d.pool().accounts["old"], before), true)
+	restore()
+	if _, err := p.Import(ctx, items); err != nil {
+		t.Fatal(err)
+	}
+	p.tasks.Wait()
+	old := d.pool().accounts["old"]
+	eq(t, "备注", old.Note, "new")
+	eq(t, "一同保存预检返回的新授权", old.RefreshToken == d.api.newRT["old"], true)
+}
+
+func TestImportRejectsReplacedSource(t *testing.T) {
+	ctx := t.Context()
+	e := newEnv(t, []model.Account{acct("a", nil)})
+	e.clk.Advance(2 * time.Hour)
+	e.api.set(func(f *fakeAPI) { f.newRT["a"] = rtPrefix + "a#rotated" })
+	kept, skipped := e.p.filterPaid(ctx, []model.ImportItem{{Email: "a", Note: "old"}})
+	eq(t, "通过预检", len(skipped), 0)
+	if err := e.p.RemoveAccount(ctx, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.p.AddAccount(ctx, model.OAuthToken{Email: "a", RefreshToken: rtPrefix + "a", AccessToken: atPrefix + "a#0", Expiry: e.clk.Now().Add(time.Hour)}, "new"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.p.upsert(ctx, kept); !errors.Is(err, model.ErrConflict) {
+		t.Fatalf("应拒绝旧实例的导入: %v", err)
+	}
+	eq(t, "新实例保留备注", e.st.account(t, "a").Note, "new")
+	eq(t, "新实例保留授权", e.st.account(t, "a").RefreshToken == rtPrefix+"a", true)
+}
+
+func TestImportPrecheckInvalidGrant(t *testing.T) {
+	for _, borrowed := range []bool{false, true} {
+		item := model.ImportItem{Email: "a", Note: "new"}
+		if !borrowed {
+			item.RefreshToken = rtPrefix + "a#bad"
+		}
+		d := newControlDB(t, "a")
+		d.api.clk.Advance(2 * time.Hour)
+		d.api.refreshErr["a"] = invalidGrant()
+		p := d.pool()
+		restore := d.reject("INSERT ON accounts")
+		res, err := p.Import(t.Context(), []model.ImportItem{item})
+		d.must(err)
+		restore()
+		eq(t, "跳过无效授权", len(res.Skipped), 1)
+		eq(t, "只有池内授权失效才保护性停用", p.accounts["a"].Status == model.StatusReauthRequired, borrowed)
+		eq(t, "跳过原因保留上游错误", strings.Contains(res.Skipped[0].Reason, "invalid_grant"), true)
+		eq(t, "仅更新池内状态时需要报告保存错误", strings.Contains(res.Skipped[0].Reason, "write failed"), borrowed)
 	}
 }
