@@ -39,201 +39,108 @@ func (p *Pool) Recheck(ctx context.Context, email string) error {
 }
 
 func (p *Pool) check(ctx context.Context, email string, mode checkMode) error {
-	p.mu.Lock()
-	orig, ok := p.accounts[email]
-	p.mu.Unlock()
-	if !ok {
-		return notFound(email)
-	}
-	return p.checkFor(ctx, email, orig, mode)
-}
-
-func (p *Pool) checkFor(ctx context.Context, email string, orig *model.Account, mode checkMode) error {
-	// 带上账号实例指针，删号后重加同一邮箱时新检查不会搭车到已删除实例的旧单飞上。
-	key := fmt.Sprintf("%d:%p:%s", mode, orig, email)
+	key := fmt.Sprintf("%d:%s", mode, email)
 	_, err := p.checks.do(ctx, key, func(ctx context.Context) (struct{}, error) {
-		return struct{}{}, p.runCheck(ctx, email, orig, mode)
+		return struct{}{}, p.runCheck(ctx, email, mode)
 	})
 	return err
 }
 
-// checkState 记录一次检查的实例身份、状态版本、发起序号与观测时间，供各提交路径统一校验。
-type checkState struct {
-	email     string
-	orig      *model.Account
-	ver       int64
-	seq       int64
-	checkedAt time.Time
-	project   string
-}
-
-// acceptLocked 在 p.mu 持锁状态下判断本次检查结果是否仍有效。
-func (p *Pool) acceptLocked(cs checkState, a *model.Account, checkLoad, checkQuota, checkProject bool) bool {
-	if a != cs.orig || p.statusVer[cs.email] != cs.ver {
-		return false
-	}
-	if checkLoad && cs.seq <= p.loadApplied[cs.email] {
-		return false
-	}
-	if checkQuota && cs.seq <= p.quotaApplied[cs.email] {
-		return false
-	}
-	if checkProject && a.Project != cs.project {
-		return false
-	}
-	return true
-}
-
 // runCheck 依次取令牌、按需 loadCodeAssist、查额度，并据结果更新账号。
-// 检查期间状态被外部改过、账号被删后重建，或已有更新发起的同阶段检查先提交时，放弃本次较旧结果。
-func (p *Pool) runCheck(ctx context.Context, email string, orig *model.Account, mode checkMode) error {
+// 检查期间状态被别处改过（例如推理请求返回 403）时，不用检查结果覆盖状态。
+func (p *Pool) runCheck(ctx context.Context, email string, mode checkMode) error {
 	p.mu.Lock()
 	a, ok := p.accounts[email]
 	if !ok {
 		p.mu.Unlock()
 		return notFound(email)
 	}
-	if a != orig {
-		p.mu.Unlock()
-		return nil
-	}
 	if a.Status == model.StatusTOSSuspended && mode != checkManual {
 		// 静默封禁的号额度接口一切正常，只有生成请求返回 403，自动流程不能把它放回轮换
 		p.mu.Unlock()
 		return nil
 	}
+	a.CheckedAt = p.now() // 各条结束路径都会写穿 Store
+	ver := p.statusVer[email]
 	p.checkSeq++
-	cs := checkState{
-		email: email, orig: orig, ver: p.statusVer[email],
-		seq: p.checkSeq, checkedAt: p.now(), project: a.Project,
-	}
+	seq := p.checkSeq
+	project := a.Project
 	// 非 active/error 的号额度接口能通不代表已恢复，要重新看 loadCodeAssist
-	load := mode != checkQuota || cs.project == "" || a.Status != model.StatusActive && a.Status != model.StatusError
+	load := mode != checkQuota || project == "" || a.Status != model.StatusActive && a.Status != model.StatusError
 	// 需要重新授权的号缓存的 access token 可能还没过期，强制刷新才能确认 refresh_token 是否可用
 	force := a.Status == model.StatusReauthRequired
 	p.mu.Unlock()
 
-	tokRes, err := p.tokenFor(ctx, email, orig, force, &cs)
+	tok, err := p.Token(ctx, email, force)
 	if err != nil {
-		if tokRes.handled {
-			return err
-		}
-		return p.checkFailed(cs, err, false, false, tokRes.rt)
+		return p.checkFailed(email, err, ver, seq)
 	}
-	tok := tokRes.tok
 	if load {
 		ca, err := p.api.LoadCodeAssist(ctx, tok)
 		if err != nil {
-			return p.checkFailed(cs, err, true, false, "")
+			return p.checkFailed(email, err, ver, seq)
 		}
 		if ca.Project != "" {
-			cs.project = ca.Project
+			project = ca.Project
 		}
-		// 验证链接和项目元数据按 loadApplied 定序写入，被放弃时不落盘
+		// 验证链接跟着状态一起写，检查结果被放弃时不动它
 		apply := func(a *model.Account) {
-			a.Project = cs.project
+			a.Project = project
 			a.TierID, a.TierName, a.PaidTier = ca.TierID, ca.TierName, ca.PaidTier
 		}
 		if ca.ValidationURL != "" {
-			p.setStatus(email, model.StatusValidationRequired, "Google 要求人工验证", func(a *model.Account) bool {
-				if !p.acceptLocked(cs, a, true, false, false) {
-					return false
-				}
-				p.loadApplied[email] = cs.seq
+			p.setStatus(email, model.StatusValidationRequired, "Google 要求人工验证", func(a *model.Account) {
 				apply(a)
 				a.ValidationURL = ca.ValidationURL
-				a.CheckedAt = cs.checkedAt
-				return true
-			}, cs.ver)
+			}, ver)
 			return nil
 		}
-		var applied bool
-		err = p.updateIf(email, func(a *model.Account) bool {
-			if !p.acceptLocked(cs, a, true, false, false) {
-				return false
-			}
-			p.loadApplied[email] = cs.seq
-			apply(a)
-			applied = true
-			return true
-		})
-		if errors.Is(err, model.ErrNotFound) {
+		if err := p.update(email, apply); errors.Is(err, model.ErrNotFound) {
 			return err
 		}
-		if !applied {
-			return nil
-		}
 	}
-	// 额度查询前刷新序号与观测时间，确保慢 loadCodeAssist 后真正较晚发出的 QuotaSummary 按发起顺序提交。
-	p.mu.Lock()
-	p.checkSeq++
-	cs.seq = p.checkSeq
-	cs.checkedAt = p.now()
-	p.mu.Unlock()
-
-	q, err := p.api.QuotaSummary(ctx, tok, cs.project)
+	q, err := p.api.QuotaSummary(ctx, tok, project)
 	if err != nil {
-		return p.checkFailed(cs, err, false, true, "")
+		return p.checkFailed(email, err, ver, seq)
 	}
-	p.setStatus(email, model.StatusActive, "", func(a *model.Account) bool {
-		if !p.acceptLocked(cs, a, false, true, true) {
-			return false
-		}
-		// Quota 只整体替换、不原地修改，State 和 Store 快照可以安全共享指针
-		p.quotaApplied[email] = cs.seq
-		a.Quota = &q
+	// Quota 只整体替换、不原地修改，State 和 Store 快照可以安全共享指针
+	p.setStatus(email, model.StatusActive, "", func(a *model.Account) {
 		a.ValidationURL = ""
-		a.CheckedAt = cs.checkedAt
-		return true
-	}, cs.ver)
+		// 不同方式的检查可以并发，先发起的可能后返回，不能用旧额度盖掉新额度
+		if seq > p.quotaSeq[email] {
+			a.Quota, p.quotaSeq[email] = &q, seq
+		}
+	}, ver)
 	return nil
 }
 
 // checkFailed 处理检查失败：账号层面的问题直接改状态；临时错误只记在 StatusDetail，
-// 连续 maxCheckFailures 次才把 active 改成 error。检查已被外部状态变化、重建或更新结果取代时不动账号。
-func (p *Pool) checkFailed(cs checkState, err error, fromLoad, fromQuota bool, failedRT string) error {
+// 连续 maxCheckFailures 次才把 active 改成 error。检查期间状态被别处改过、或更晚发起的检查已经成功时，
+// 临时错误已经过时，不动状态和说明。
+func (p *Pool) checkFailed(email string, err error, ver, seq int64) error {
 	if errors.Is(err, model.ErrNotFound) {
 		return err
 	}
 	msg := model.PublicMessage(err)
 	if st, ok := model.StatusForError(err); ok {
-		p.setStatus(cs.email, st, msg, func(a *model.Account) bool {
-			if !p.acceptLocked(cs, a, fromLoad, !fromLoad, fromQuota) {
-				return false
-			}
-			if failedRT != "" && a.RefreshToken != failedRT {
-				return false
-			}
-			if fromLoad {
-				p.loadApplied[cs.email] = cs.seq
-			} else {
-				p.quotaApplied[cs.email] = cs.seq
-			}
-			a.CheckedAt = cs.checkedAt
-			return true
-		}, cs.ver, "err", err)
+		p.setStatus(email, st, msg, nil, ver, "err", err)
 		return err
 	}
 	var toError bool
-	saveErr := p.updateIf(cs.email, func(a *model.Account) bool {
-		if !p.acceptLocked(cs, a, fromLoad, true, fromQuota) {
-			return false
+	p.update(email, func(a *model.Account) {
+		if p.statusVer[email] != ver || seq < p.quotaSeq[email] {
+			return
 		}
-		if failedRT != "" && a.RefreshToken != failedRT {
-			return false
-		}
-		p.failures[cs.email]++
+		p.failures[email]++
 		a.StatusDetail = "上次检查失败：" + msg
-		a.CheckedAt = cs.checkedAt
-		if p.failures[cs.email] >= maxCheckFailures && a.Status == model.StatusActive {
-			// 临时错误进入 error 不递增 statusVer，允许同批仍在途的较早成功响应直接恢复
+		if p.failures[email] >= maxCheckFailures && a.Status == model.StatusActive {
+			p.statusVer[email]++
 			a.Status, toError = model.StatusError, true
 		}
-		return true
 	})
-	if saveErr == nil && toError {
-		p.addEvent(model.EventStatus, cs.email, "",
-			fmt.Sprintf("%s 状态变为「%s」：连续 %d 次检查失败：%s", cs.email, statusText(model.StatusError), maxCheckFailures, msg),
+	if toError {
+		p.addEvent(model.EventStatus, email, "",
+			fmt.Sprintf("%s 状态变为「%s」：连续 %d 次检查失败：%s", email, statusText(model.StatusError), maxCheckFailures, msg),
 			"err", err)
 	}
 	return err

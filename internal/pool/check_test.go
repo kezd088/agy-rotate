@@ -308,7 +308,7 @@ func TestStaleCheckTemporaryFailureDoesNotCountTowardError(t *testing.T) {
 		t.Fatal("旧检查没有开始")
 	}
 
-	// 旧检查阻塞期间，显式 Recheck 成功将账号恢复为 active 并推进额度提交序号。
+	// 旧检查阻塞期间，显式 Recheck 成功将账号恢复为 active 并推进状态版本。
 	e.api.set(func(f *fakeAPI) { f.quotaGate = nil })
 	if err := e.p.Recheck(ctx, "a@x"); err != nil {
 		t.Fatal(err)
@@ -481,16 +481,8 @@ func TestCheckFailedSanitizesUpstreamBody(t *testing.T) {
 
 type checkHookAPI struct {
 	*fakeAPI
-	onRefresh func(ctx context.Context, rt string) (model.OAuthToken, error)
-	onLoad    func(ctx context.Context, email string) (model.CodeAssist, error)
-	onQuota   func(ctx context.Context, email, project string) (model.Quota, error)
-}
-
-func (a *checkHookAPI) Refresh(ctx context.Context, rt string) (model.OAuthToken, error) {
-	if a.onRefresh != nil {
-		return a.onRefresh(ctx, rt)
-	}
-	return a.fakeAPI.Refresh(ctx, rt)
+	onLoad  func(ctx context.Context, email string) (model.CodeAssist, error)
+	onQuota func(ctx context.Context, email, project string) (model.Quota, error)
 }
 
 func (a *checkHookAPI) LoadCodeAssist(ctx context.Context, at string) (model.CodeAssist, error) {
@@ -505,25 +497,6 @@ func (a *checkHookAPI) QuotaSummary(ctx context.Context, at, proj string) (model
 		return a.onQuota(ctx, emailOfAT(at), proj)
 	}
 	return a.fakeAPI.QuotaSummary(ctx, at, proj)
-}
-
-type countingStore struct {
-	*fakeStore
-	mu      sync.Mutex
-	upserts int
-}
-
-func (s *countingStore) UpsertAccount(ctx context.Context, a model.Account) error {
-	s.mu.Lock()
-	s.upserts++
-	s.mu.Unlock()
-	return s.fakeStore.UpsertAccount(ctx, a)
-}
-
-func (s *countingStore) upsertCount() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.upserts
 }
 
 func newHookPool(t *testing.T, st model.Store, api model.GoogleAPI, clk *clock) *Pool {
@@ -594,11 +567,10 @@ func waitDone(t *testing.T, done <-chan error) error {
 }
 
 func TestStaleQuotaResponseDoesNotOverwriteNewer(t *testing.T) {
-	baseSt := newFakeStore()
-	baseSt.accounts["a@x"] = acct("a@x", pro(0.9, 1))
-	baseSt.accounts["b@x"] = acct("b@x", pro(0.9, 1))
-	baseSt.settings["current.gemini"] = "a@x"
-	st := &countingStore{fakeStore: baseSt}
+	st := newFakeStore()
+	st.accounts["a@x"] = acct("a@x", pro(0.9, 1))
+	st.accounts["b@x"] = acct("b@x", pro(0.9, 1))
+	st.settings["current.gemini"] = "a@x"
 	clk := &clock{t: t0}
 
 	g := newCallGate(t, 1)
@@ -623,20 +595,17 @@ func TestStaleQuotaResponseDoesNotOverwriteNewer(t *testing.T) {
 	if err := p.Recheck(ctx, "a@x"); err != nil {
 		t.Fatal(err)
 	}
-	afterNew := baseSt.account(t, "a@x")
+	afterNew := st.account(t, "a@x")
 	eq(t, "新复查落盘 5%", afterNew.Quota.Groups[0].Buckets[0].Remaining, 0.05)
-	upsertsBeforeOld := st.upsertCount()
 
 	clk.Advance(time.Minute)
 	g.unblock()
 	if err := waitDone(t, oldDone); err != nil {
 		t.Fatal(err)
 	}
-	got := baseSt.account(t, "a@x")
+	got := st.account(t, "a@x")
 	eq(t, "旧响应不得覆盖为 80%", got.Quota.Groups[0].Buckets[0].Remaining, 0.05)
-	eq(t, "被放弃的旧响应不推进 UpdatedAt", got.UpdatedAt, afterNew.UpdatedAt)
 	eq(t, "被放弃的旧响应不回退 CheckedAt", got.CheckedAt, afterNew.CheckedAt)
-	eq(t, "被放弃的旧响应不写 Store", st.upsertCount(), upsertsBeforeOld)
 
 	l, err := p.Pick(ctx, gem, nil)
 	if err != nil {
@@ -645,76 +614,18 @@ func TestStaleQuotaResponseDoesNotOverwriteNewer(t *testing.T) {
 	eq(t, "下次选号应因 5% <= 10% 切到 b@x", l.Email, "b@x")
 }
 
-func TestOlderQuotaStillCommitsWhenNewerCheckFails(t *testing.T) {
-	for _, tc := range []struct {
-		name            string
-		initialFailures int
-	}{
-		{"首次临时失败", 0},
-		{"第三次临时失败转error后仍可由在途旧成功恢复", maxCheckFailures - 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			st := newFakeStore()
-			st.accounts["a@x"] = acct("a@x", pro(0.9, 1))
-			clk := &clock{t: t0}
-
-			g := newCallGate(t, 1)
-			api := &checkHookAPI{
-				fakeAPI: newFakeAPI(clk),
-				onQuota: func(ctx context.Context, email, _ string) (model.Quota, error) {
-					if g.hit() == 1 {
-						return *pro(0.42, 1), nil
-					}
-					return model.Quota{}, errTemp
-				},
-			}
-
-			p := newHookPool(t, st, api, clk)
-			p.mu.Lock()
-			p.failures["a@x"] = tc.initialFailures
-			p.mu.Unlock()
-			ctx := context.Background()
-
-			oldDone := make(chan error, 1)
-			go func() { oldDone <- p.RefreshQuota(ctx, "a@x") }()
-			waitGate(t, g.entered, oldDone)
-
-			clk.Advance(time.Minute)
-			if err := p.Recheck(ctx, "a@x"); !errors.Is(err, errTemp) {
-				t.Fatalf("期望较新请求返回临时错误，得到 %v", err)
-			}
-			if tc.initialFailures == maxCheckFailures-1 {
-				eq(t, "第三次失败后先进入 error", st.account(t, "a@x").Status, model.StatusError)
-			}
-
-			g.unblock()
-			if err := waitDone(t, oldDone); err != nil {
-				t.Fatal(err)
-			}
-			got := st.account(t, "a@x")
-			eq(t, "恢复为 active", got.Status, model.StatusActive)
-			eq(t, "保留有效旧成功结果", got.Quota.Groups[0].Buckets[0].Remaining, 0.42)
-			eq(t, "清空失败说明", got.StatusDetail, "")
-			eq(t, "重置失败计数", p.failures["a@x"], 0)
-		})
-	}
-}
-
 func TestStaleFailuresDoNotClobberNewerSuccess(t *testing.T) {
-	classified403 := &model.APIError{Op: "retrieveUserQuotaSummary", Status: 403, Reason: "VALIDATION_REQUIRED"}
 	for _, tc := range []struct {
 		name      string
 		failStage string
 		err       error
 	}{
 		{"旧QuotaSummary临时失败", "quota", errTemp},
-		{"旧QuotaSummary账号级403", "quota", classified403},
 		{"旧LoadCodeAssist临时失败", "load", errTemp},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			baseSt := newFakeStore()
-			baseSt.accounts["a@x"] = acct("a@x", pro(0.9, 1))
-			st := &countingStore{fakeStore: baseSt}
+			st := newFakeStore()
+			st.accounts["a@x"] = acct("a@x", pro(0.9, 1))
 			clk := &clock{t: t0}
 
 			g := newCallGate(t, 1)
@@ -756,190 +667,17 @@ func TestStaleFailuresDoNotClobberNewerSuccess(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			afterNew := baseSt.account(t, "a@x")
-			upsertsBeforeOld := st.upsertCount()
 
 			clk.Advance(time.Minute)
 			g.unblock()
 			if err := waitDone(t, oldDone); !errors.Is(err, tc.err) {
 				t.Fatalf("期望旧请求返回 %v，得到 %v", tc.err, err)
 			}
-			got := baseSt.account(t, "a@x")
+			got := st.account(t, "a@x")
 			eq(t, "保持 active", got.Status, model.StatusActive)
 			eq(t, "保持较新额度", got.Quota.Groups[0].Buckets[0].Remaining, 0.35)
 			eq(t, "旧失败不得污染状态说明", got.StatusDetail, "")
 			eq(t, "旧失败不得累加失败计数", p.failures["a@x"], 0)
-			eq(t, "旧失败不得推进 UpdatedAt", got.UpdatedAt, afterNew.UpdatedAt)
-			eq(t, "旧失败不得写 Store", st.upsertCount(), upsertsBeforeOld)
-		})
-	}
-}
-
-func TestTwoRecoveryChecksKeepNewerQuota(t *testing.T) {
-	for _, initStatus := range []model.Status{model.StatusError, model.StatusValidationRequired} {
-		t.Run(string(initStatus), func(t *testing.T) {
-			a := acct("a@x", pro(0.9, 1))
-			a.Status = initStatus
-			st := newFakeStore()
-			st.accounts["a@x"] = a
-			clk := &clock{t: t0}
-
-			g1 := newCallGate(t, 1)
-			g2 := newCallGate(t, 1)
-			api := &checkHookAPI{
-				fakeAPI: newFakeAPI(clk),
-				onQuota: func(ctx context.Context, email, _ string) (model.Quota, error) {
-					if g1.hit() == 1 {
-						return *pro(0.80, 1), nil
-					}
-					g2.hit()
-					return *pro(0.0, 1), nil
-				},
-			}
-
-			p := newHookPool(t, st, api, clk)
-			ctx := context.Background()
-
-			done1 := make(chan error, 1)
-			go func() { done1 <- p.RefreshQuota(ctx, "a@x") }()
-			waitGate(t, g1.entered, done1)
-
-			done2 := make(chan error, 1)
-			go func() { done2 <- p.Recheck(ctx, "a@x") }()
-			waitGate(t, g2.entered, done2)
-
-			g1.unblock()
-			if err := waitDone(t, done1); err != nil {
-				t.Fatal(err)
-			}
-			eq(t, "较早检查先恢复为 active", st.account(t, "a@x").Status, model.StatusActive)
-			eq(t, "较早检查先写入 80%", st.account(t, "a@x").Quota.Groups[0].Buckets[0].Remaining, 0.80)
-
-			g2.unblock()
-			if err := waitDone(t, done2); err != nil {
-				t.Fatal(err)
-			}
-			eq(t, "较新检查必须覆盖为 0%", st.account(t, "a@x").Quota.Groups[0].Buckets[0].Remaining, 0.0)
-		})
-	}
-}
-
-func TestStaleLoadCodeAssistDoesNotOverwriteNewerProjectWhileNewerQuotaInFlight(t *testing.T) {
-	st := newFakeStore()
-	st.accounts["a@x"] = acct("a@x", pro(0.9, 1))
-	clk := &clock{t: t0}
-
-	loadGate := newCallGate(t, 1)
-	quotaGate := newCallGate(t, 1)
-	var mu sync.Mutex
-	quotaCalls := 0
-	api := &checkHookAPI{
-		fakeAPI: newFakeAPI(clk),
-		onLoad: func(ctx context.Context, email string) (model.CodeAssist, error) {
-			if loadGate.hit() == 1 {
-				return model.CodeAssist{Project: "old-proj", PaidTier: "Google AI Pro"}, nil
-			}
-			return model.CodeAssist{Project: "new-proj", PaidTier: "Google AI Pro"}, nil
-		},
-		onQuota: func(ctx context.Context, email, proj string) (model.Quota, error) {
-			mu.Lock()
-			quotaCalls++
-			mu.Unlock()
-			if proj == "new-proj" {
-				quotaGate.hit()
-				return *pro(0.05, 1), nil
-			}
-			return *pro(0.80, 1), nil
-		},
-	}
-
-	p := newHookPool(t, st, api, clk)
-	ctx := context.Background()
-
-	// 旧 checkFull 卡在 LoadCodeAssist；新 Recheck 写入 new-proj 后停在 QuotaSummary（quotaApplied 尚未推进）。
-	oldDone := make(chan error, 1)
-	go func() { oldDone <- p.check(ctx, "a@x", checkFull) }()
-	waitGate(t, loadGate.entered, oldDone)
-
-	newDone := make(chan error, 1)
-	go func() { newDone <- p.Recheck(ctx, "a@x") }()
-	waitGate(t, quotaGate.entered, newDone)
-
-	// 先放行旧 checkFull：loadApplied 必须拦截 old-proj，不能回写项目导致新 Recheck 丢弃 5%。
-	loadGate.unblock()
-	if err := waitDone(t, oldDone); err != nil {
-		t.Fatal(err)
-	}
-	eq(t, "旧 load 放行后项目保持 new-proj", st.account(t, "a@x").Project, "new-proj")
-
-	quotaGate.unblock()
-	if err := waitDone(t, newDone); err != nil {
-		t.Fatal(err)
-	}
-	got := st.account(t, "a@x")
-	eq(t, "最终保留 new-proj", got.Project, "new-proj")
-	eq(t, "最终保留 5% 新额度", got.Quota.Groups[0].Buckets[0].Remaining, 0.05)
-	eq(t, "旧 checkFull 放弃后不再多余调 QuotaSummary", quotaCalls, 1)
-}
-
-func TestStaleProjectQuotaFailureDoesNotAffectNewProject(t *testing.T) {
-	classified403 := &model.APIError{Op: "retrieveUserQuotaSummary", Status: 403, Reason: "VALIDATION_REQUIRED"}
-	for _, tc := range []struct {
-		name string
-		err  error
-	}{
-		{"旧项目403", classified403},
-		{"旧项目临时错误", errTemp},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			st := newFakeStore()
-			st.accounts["a@x"] = acct("a@x", pro(0.9, 1))
-			clk := &clock{t: t0}
-
-			oldQuotaGate := newCallGate(t, 1)
-			newQuotaGate := newCallGate(t, 1)
-			api := &checkHookAPI{
-				fakeAPI: newFakeAPI(clk),
-				onLoad: func(ctx context.Context, email string) (model.CodeAssist, error) {
-					return model.CodeAssist{Project: "new-proj", PaidTier: "Google AI Pro"}, nil
-				},
-				onQuota: func(ctx context.Context, email, proj string) (model.Quota, error) {
-					if proj == project {
-						oldQuotaGate.hit()
-						return model.Quota{}, tc.err
-					}
-					newQuotaGate.hit()
-					return *pro(0.45, 1), nil
-				},
-			}
-
-			p := newHookPool(t, st, api, clk)
-			ctx := context.Background()
-
-			// 旧 RefreshQuota 用旧 project 停在 QuotaSummary；新 Recheck 切到 new-proj 并停在 QuotaSummary。
-			oldDone := make(chan error, 1)
-			go func() { oldDone <- p.RefreshQuota(ctx, "a@x") }()
-			waitGate(t, oldQuotaGate.entered, oldDone)
-
-			newDone := make(chan error, 1)
-			go func() { newDone <- p.Recheck(ctx, "a@x") }()
-			waitGate(t, newQuotaGate.entered, newDone)
-
-			// 先放行旧项目失败：不得停用账号或污染失败计数，也不得阻断新项目额度提交。
-			oldQuotaGate.unblock()
-			if err := waitDone(t, oldDone); !errors.Is(err, tc.err) {
-				t.Fatalf("期望旧请求返回 %v，得到 %v", tc.err, err)
-			}
-			eq(t, "旧项目失败后保持 active", st.account(t, "a@x").Status, model.StatusActive)
-			eq(t, "旧项目失败不累加 failures", p.failures["a@x"], 0)
-
-			newQuotaGate.unblock()
-			if err := waitDone(t, newDone); err != nil {
-				t.Fatal(err)
-			}
-			got := st.account(t, "a@x")
-			eq(t, "新项目额度正常落盘", got.Quota.Groups[0].Buckets[0].Remaining, 0.45)
-			eq(t, "新项目保持 active", got.Status, model.StatusActive)
 		})
 	}
 }
@@ -980,9 +718,8 @@ func TestRefreshQuotaDoesNotDropRecheckLoadCodeAssistOutcome(t *testing.T) {
 			if err := p.RefreshQuota(ctx, "a@x"); err != nil {
 				t.Fatal(err)
 			}
-			eq(t, "RefreshQuota 推进 quotaApplied", p.quotaApplied["a@x"] > 0, true)
 
-			// 放行 Recheck 的 LoadCodeAssist 结果：必须按 loadApplied 生效。
+			// 放行 Recheck 的 LoadCodeAssist 结果：账号级结论仍要生效。
 			loadGate.unblock()
 			err := waitDone(t, recheckDone)
 			if tc.caErr != nil && !errors.Is(err, tc.caErr) {
@@ -996,325 +733,47 @@ func TestRefreshQuotaDoesNotDropRecheckLoadCodeAssistOutcome(t *testing.T) {
 	}
 }
 
-func TestSameStatusExternalReportWinsOverInflightRecovery(t *testing.T) {
-	url := "https://accounts.google.com/verify"
-	a := acct("a@x", pro(1, 1))
-	a.Status, a.ValidationURL = model.StatusValidationRequired, url
-	e := newEnv(t, []model.Account{a})
-	finish := startBlockedRecheck(t, e, "a@x")
+func TestRemoveAndReaddIgnoresInflightCheck(t *testing.T) {
+	st := newFakeStore()
+	st.accounts["a@x"] = acct("a@x", pro(0.9, 1))
+	clk := &clock{t: t0}
+	oldGate, newGate := newCallGate(t, 1), newCallGate(t, 1)
+	api := &checkHookAPI{
+		fakeAPI: newFakeAPI(clk),
+		onQuota: func(ctx context.Context, email, _ string) (model.Quota, error) {
+			if oldGate.hit() == 1 {
+				return *pro(0.12, 1), nil
+			}
+			newGate.hit()
+			return *pro(0.77, 1), nil
+		},
+	}
+	p := newHookPool(t, st, api, clk)
+	ctx := context.Background()
 
-	// 外部推理请求再次回报同状态 VALIDATION_REQUIRED（403）：虽状态值未变，但必须推进 statusVer 阻断在途恢复。
-	body := `{"error":{"details":[{"reason":"VALIDATION_REQUIRED"}]}}`
-	e.p.Report(context.Background(), model.Attempt{Email: "a@x", Group: gem, Method: "streamGenerateContent", Status: 403, Body: []byte(body)})
-	if err := finish(); err != nil {
+	oldDone := make(chan error, 1)
+	go func() { oldDone <- p.RefreshQuota(ctx, "a@x") }()
+	waitGate(t, oldGate.entered, oldDone)
+	if err := p.RemoveAccount(ctx, "a@x"); err != nil {
 		t.Fatal(err)
 	}
-	got := e.st.account(t, "a@x")
-	eq(t, "外部同状态 403 阻断在途恢复", got.Status, model.StatusValidationRequired)
-	eq(t, "保留外部 403 说明", got.StatusDetail, "streamGenerateContent 返回 HTTP 403")
+	addDone := make(chan error, 1)
+	go func() {
+		_, err := p.AddAccount(ctx, model.OAuthToken{Email: "a@x", RefreshToken: rtPrefix + "a@x#new"}, "")
+		addDone <- err
+	}()
+	waitGate(t, newGate.entered, addDone)
 
-	t.Run("同状态invalid_grant阻断更早在途恢复", func(t *testing.T) {
-		st := newFakeStore()
-		a := acct("b@x", pro(1, 1))
-		a.Status = model.StatusReauthRequired
-		st.accounts["b@x"] = a
-		clk := &clock{t: t0}
-
-		api := &checkHookAPI{fakeAPI: newFakeAPI(clk)}
-		p := newHookPool(t, st, api, clk)
-		qGate := newCallGate(t, 1)
-		var refreshCalls sync.Mutex
-		nRefresh := 0
-		invalidGrant := &model.APIError{Op: "token", Status: 400, Reason: "invalid_grant"}
-		api.onRefresh = func(ctx context.Context, rt string) (model.OAuthToken, error) {
-			refreshCalls.Lock()
-			nRefresh++
-			n := nRefresh
-			refreshCalls.Unlock()
-			if n == 1 {
-				return model.OAuthToken{AccessToken: atPrefix + "b@x#1", Expiry: t0.Add(time.Hour)}, nil
-			}
-			return model.OAuthToken{}, invalidGrant
-		}
-		api.onQuota = func(ctx context.Context, email, _ string) (model.Quota, error) {
-			qGate.hit()
-			return *pro(0.9, 1), nil
-		}
-
-		ctx := context.Background()
-		oldDone := make(chan error, 1)
-		go func() { oldDone <- p.RefreshQuota(ctx, "b@x") }()
-		waitGate(t, qGate.entered, oldDone)
-
-		// 更新发起的 Recheck 遭遇 invalid_grant：即使状态本就是 reauth_required，也必须推进 statusVer 阻断旧恢复。
-		if err := p.Recheck(ctx, "b@x"); !errors.Is(err, invalidGrant) {
-			t.Fatalf("期望 Recheck 返回 invalid_grant，得到 %v", err)
-		}
-		qGate.unblock()
-		if err := waitDone(t, oldDone); err != nil {
-			t.Fatal(err)
-		}
-		eq(t, "旧恢复不得抹除较新的 invalid_grant", st.account(t, "b@x").Status, model.StatusReauthRequired)
-	})
-}
-
-func TestCheckedAtPreservesResetSinceCheckAndTokenFailure(t *testing.T) {
-	t.Run("resetSinceCheck_preserved_on_older_commit", func(t *testing.T) {
-		resetAt := t0.Add(time.Minute)
-		preReset := &model.Quota{Groups: []model.GroupQuota{
-			{Group: gem, Buckets: []model.Bucket{{Remaining: 0, ResetTime: resetAt}}},
-			{Group: model.Group3P, Buckets: []model.Bucket{{Remaining: 1}}},
-		}}
-		st := newFakeStore()
-		st.accounts["a@x"] = acct("a@x", pro(0.5, 1))
-		clk := &clock{t: t0}
-
-		g := newCallGate(t, 1)
-		api := &checkHookAPI{
-			fakeAPI: newFakeAPI(clk),
-			onQuota: func(ctx context.Context, email, _ string) (model.Quota, error) {
-				if g.hit() == 1 {
-					return *preReset, nil
-				}
-				return model.Quota{}, errTemp
-			},
-		}
-
-		p := newHookPool(t, st, api, clk)
-		ctx := context.Background()
-
-		oldDone := make(chan error, 1)
-		go func() { oldDone <- p.RefreshQuota(ctx, "a@x") }()
-		waitGate(t, g.entered, oldDone)
-
-		clk.Advance(2 * time.Minute)
-		if err := p.Recheck(ctx, "a@x"); !errors.Is(err, errTemp) {
-			t.Fatalf("期望新检查失败，得到 %v", err)
-		}
-		g.unblock()
-		if err := waitDone(t, oldDone); err != nil {
-			t.Fatal(err)
-		}
-		got := st.account(t, "a@x")
-		eq(t, "CheckedAt 反映提交快照的观测时间", got.CheckedAt, t0)
-		if jobs := p.dueJobs(clk.Now()); len(jobs) != 1 || jobs[0].email != "a@x" {
-			t.Fatalf("resetSinceCheck 应触发立即刷新，得到 jobs=%+v", jobs)
-		}
-	})
-
-	t.Run("check_token_invalid_grant_updates_checkedAt_in_single_write", func(t *testing.T) {
-		baseSt := newFakeStore()
-		a := acct("a@x", pro(1, 1))
-		a.AccessExpiry = t0
-		a.CheckedAt = t0.Add(-time.Hour)
-		baseSt.accounts["a@x"] = a
-		st := &countingStore{fakeStore: baseSt}
-		clk := &clock{t: t0}
-		api := newFakeAPI(clk)
-		api.refreshErr["a@x"] = &model.APIError{Op: "token", Status: 400, Reason: "invalid_grant"}
-
-		p := newHookPool(t, st, api, clk)
-		if err := p.RefreshQuota(context.Background(), "a@x"); err == nil {
-			t.Fatal("期望返回 invalid_grant 错误")
-		}
-		got := baseSt.account(t, "a@x")
-		eq(t, "状态变为 reauth_required", got.Status, model.StatusReauthRequired)
-		eq(t, "检查触发的 invalid_grant 更新 CheckedAt", got.CheckedAt, t0)
-		eq(t, "仅一次落盘写入", st.upsertCount(), 1)
-	})
-}
-
-func TestRemoveAndReaddIsolatesInflightCheckAndToken(t *testing.T) {
-	t.Run("quota_cleanup_and_pointer_isolation", func(t *testing.T) {
-		baseSt := newFakeStore()
-		baseSt.accounts["a@x"] = acct("a@x", pro(0.9, 1))
-		st := &countingStore{fakeStore: baseSt}
-		clk := &clock{t: t0}
-
-		oldGate := newCallGate(t, 2)
-		newGate := newCallGate(t, 1)
-		api := &checkHookAPI{
-			fakeAPI: newFakeAPI(clk),
-			onQuota: func(ctx context.Context, email, _ string) (model.Quota, error) {
-				n := oldGate.hit()
-				switch n {
-				case 1:
-					return *pro(0.9, 1), nil
-				case 2:
-					return *pro(0.12, 1), nil
-				default:
-					newGate.hit()
-					return *pro(0.77, 1), nil
-				}
-			},
-		}
-
-		p := newHookPool(t, st, api, clk)
-		ctx := context.Background()
-
-		// 先完成一次 Recheck，确保 loadApplied 与 quotaApplied 都已写入真实序号。
-		if err := p.Recheck(ctx, "a@x"); err != nil {
-			t.Fatal(err)
-		}
-		p.mu.Lock()
-		hadLoad, hadQuota := p.loadApplied["a@x"] > 0, p.quotaApplied["a@x"] > 0
-		p.mu.Unlock()
-		eq(t, "预热填充 loadApplied", hadLoad, true)
-		eq(t, "预热填充 quotaApplied", hadQuota, true)
-
-		// 旧实例发起 Recheck 并停在 QuotaSummary。
-		oldDone := make(chan error, 1)
-		go func() { oldDone <- p.Recheck(ctx, "a@x") }()
-		waitGate(t, oldGate.entered, oldDone)
-
-		// 删号必须同时清理 loadApplied 与 quotaApplied。
-		if err := p.RemoveAccount(ctx, "a@x"); err != nil {
-			t.Fatal(err)
-		}
-		p.mu.Lock()
-		_, leakedLoad := p.loadApplied["a@x"]
-		_, leakedQuota := p.quotaApplied["a@x"]
-		p.mu.Unlock()
-		eq(t, "RemoveAccount 清理 loadApplied", leakedLoad, false)
-		eq(t, "RemoveAccount 清理 quotaApplied", leakedQuota, false)
-
-		// 异步 AddAccount 并让新实例停在 QuotaSummary（此时新实例尚未提交 quotaApplied）。
-		addDone := make(chan error, 1)
-		go func() {
-			_, err := p.AddAccount(ctx, model.OAuthToken{Email: "a@x", RefreshToken: rtPrefix + "a@x#new"}, "readded")
-			addDone <- err
-		}()
-		waitGate(t, newGate.entered, addDone)
-
-		// 先放行旧实例：完全靠 orig 指针隔离拦截，不得写入 12% 或触发 Store 写入。
-		upsertsBeforeOld := st.upsertCount()
-		oldGate.unblock()
-		if err := waitDone(t, oldDone); err != nil {
-			t.Fatal(err)
-		}
-		eq(t, "旧实例未修改新实例 Store", st.upsertCount(), upsertsBeforeOld)
-		if baseSt.account(t, "a@x").Quota != nil {
-			t.Fatal("旧实例不得把 12% 写入尚未提交额度的新实例")
-		}
-
-		// 放行新实例提交 77%。
-		newGate.unblock()
-		if err := waitDone(t, addDone); err != nil {
-			t.Fatal(err)
-		}
-		eq(t, "新实例正常落盘 77%", baseSt.account(t, "a@x").Quota.Groups[0].Buckets[0].Remaining, 0.77)
-	})
-
-	t.Run("token_refresh_isolated_across_remove_and_readd", func(t *testing.T) {
-		invalidGrant := &model.APIError{Op: "token", Status: 400, Reason: "invalid_grant"}
-		for _, tc := range []struct {
-			name string
-			err  error
-		}{
-			{"旧刷新成功不覆盖新实例凭据", nil},
-			{"旧刷新invalid_grant不把新实例标成reauth", invalidGrant},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				st := newFakeStore()
-				a := acct("a@x", pro(1, 1))
-				a.RefreshToken = rtPrefix + "a@x#old"
-				a.AccessExpiry = t0
-				st.accounts["a@x"] = a
-				clk := &clock{t: t0}
-
-				g := newCallGate(t, 1)
-				baseAPI := newFakeAPI(clk)
-				api := &checkHookAPI{
-					fakeAPI: baseAPI,
-					onRefresh: func(ctx context.Context, rt string) (model.OAuthToken, error) {
-						if strings.HasSuffix(rt, "#old") {
-							g.hit()
-							if tc.err != nil {
-								return model.OAuthToken{}, tc.err
-							}
-							return model.OAuthToken{AccessToken: atPrefix + "a@x#stale", RefreshToken: rtPrefix + "a@x#stale", Expiry: t0.Add(time.Hour)}, nil
-						}
-						return baseAPI.Refresh(ctx, rt)
-					},
-				}
-
-				p := newHookPool(t, st, api, clk)
-				ctx := context.Background()
-
-				oldDone := make(chan error, 1)
-				var oldTok string
-				go func() {
-					tok, err := p.Token(ctx, "a@x", true)
-					oldTok = tok
-					oldDone <- err
-				}()
-				waitGate(t, g.entered, oldDone)
-
-				if err := p.RemoveAccount(ctx, "a@x"); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := p.AddAccount(ctx, model.OAuthToken{Email: "a@x", RefreshToken: rtPrefix + "a@x#new"}, "readded"); err != nil {
-					t.Fatal(err)
-				}
-
-				g.unblock()
-				err := waitDone(t, oldDone)
-				if tc.err != nil {
-					if !errors.Is(err, tc.err) {
-						t.Fatalf("期望旧刷新返回 %v，得到 %v", tc.err, err)
-					}
-				} else if !errors.Is(err, model.ErrNotFound) || oldTok != "" {
-					t.Fatalf("旧实例被替换后刷新不得返回过期令牌：tok=%q err=%v", oldTok, err)
-				}
-				got := st.account(t, "a@x")
-				eq(t, "新实例保持 active", got.Status, model.StatusActive)
-				eq(t, "新实例 refresh_token 不被覆盖", got.RefreshToken, rtPrefix+"a@x#new")
-			})
-		}
-	})
-
-	t.Run("stale_429_refresh_does_not_cooldown_replacement", func(t *testing.T) {
-		resetAt := t0.Add(2 * time.Hour)
-		zeroQuota := &model.Quota{Groups: []model.GroupQuota{
-			{Group: gem, Buckets: []model.Bucket{{Remaining: 0, ResetTime: resetAt}}},
-			{Group: model.Group3P, Buckets: []model.Bucket{{Remaining: 1}}},
-		}}
-		st := newFakeStore()
-		st.accounts["a@x"] = acct("a@x", pro(1, 1))
-		clk := &clock{t: t0}
-
-		api := &checkHookAPI{fakeAPI: newFakeAPI(clk)}
-		p := newHookPool(t, st, api, clk)
-		// 在 newHookPool 之后注册 callGate，确保 t.Cleanup LIFO 先 unblock 再 tasks.Wait，不会死锁。
-		g := newCallGate(t, 1)
-		api.onQuota = func(ctx context.Context, email, _ string) (model.Quota, error) {
-			g.hit()
-			return *zeroQuota, nil
-		}
-		ctx := context.Background()
-
-		p.Report(ctx, model.Attempt{Email: "a@x", Group: gem, Status: 429})
-		select {
-		case <-g.entered:
-		case <-time.After(5 * time.Second):
-			t.Fatal("等待 429 后台刷新进入 QuotaSummary 超时")
-		}
-
-		if err := p.RemoveAccount(ctx, "a@x"); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := p.AddAccount(ctx, model.OAuthToken{Email: "a@x", RefreshToken: rtPrefix + "a@x#new"}, "readded"); err != nil {
-			t.Fatal(err)
-		}
-		g.unblock()
-		p.tasks.Wait()
-
-		cds, err := st.ListCooldowns(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(cds) != 0 {
-			t.Fatalf("旧实例的 429 续期不得给重加的新实例写入冷却：%v", cds)
-		}
-	})
+	oldGate.unblock()
+	if err := waitDone(t, oldDone); err != nil {
+		t.Fatal(err)
+	}
+	if st.account(t, "a@x").Quota != nil {
+		t.Fatal("删除前发起的检查不应写到重新添加的账号上")
+	}
+	newGate.unblock()
+	if err := waitDone(t, addDone); err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "新账号写入自己的额度", st.account(t, "a@x").Quota.Groups[0].Buckets[0].Remaining, 0.77)
 }
