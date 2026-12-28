@@ -36,12 +36,16 @@ agy-rotate doctor
 
 ## 远程请求 401
 
-machine token 已被删除、禁用或客户端配置损坏。删除本地客户端配置后重新注册：
+网关返回 `invalid machine token` 时，先在管理后台检查机器是否被禁用。机器已被删除或客户端配置损坏时，删除本地客户端配置后重新注册：
 
 ```bash
 agy-rotate client uninstall
 printf '%s' '<bootstrap-token>' | agy-rotate client install --server https://gateway.example.test --token-stdin --name '<machine-name>'
 ```
+
+## 远程请求 500
+
+网关返回 `machine registry unavailable` 时，查询机器或更新最近访问时间失败。具体错误见中心日志里的“读写机器记录失败”。请检查中心服务能否正常读写 SQLite 数据库，无需重新注册机器。
 
 ## 账号不可用
 
