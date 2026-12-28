@@ -30,12 +30,22 @@ type SessionReleaser interface {
 
 // AdminConfig 由 web.Config.GatewayAdmin 注入。它不负责认证，外层 web 负责认证和 CSRF。
 type AdminConfig struct {
-	Registry AdminRegistry
-	Settings SettingsStore
-	Sessions SessionReleaser
+	Registry    AdminRegistry
+	Settings    SettingsStore
+	Sessions    SessionReleaser
+	SessionIdle time.Duration    // 超过该空闲时长未活跃的会话不视为活跃，<=0 默认 30 分钟
+	Now         func() time.Time // 测试注入，默认 time.Now
 }
 
 func AdminHandler(cfg AdminConfig) http.Handler {
+	sessionIdle := cfg.SessionIdle
+	if sessionIdle <= 0 {
+		sessionIdle = 30 * time.Minute
+	}
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/admin/machines", func(w http.ResponseWriter, r *http.Request) {
 		if cfg.Registry == nil {
@@ -78,6 +88,16 @@ func AdminHandler(cfg AdminConfig) http.Handler {
 			return
 		}
 		items, err := cfg.Registry.ListGatewaySessions(r.Context(), false)
+		if err == nil {
+			now := nowFn()
+			active := []model.GatewaySession{}
+			for _, s := range items {
+				if !s.LastSeenAt.IsZero() && now.Sub(s.LastSeenAt) <= sessionIdle {
+					active = append(active, s)
+				}
+			}
+			items = active
+		}
 		writeAdminJSON(w, items, err)
 	})
 	mux.HandleFunc("POST /api/admin/sessions/release", func(w http.ResponseWriter, r *http.Request) {
