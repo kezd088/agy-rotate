@@ -146,8 +146,8 @@ func TestSchedulerReleasesOnAccountFailure(t *testing.T) {
 	if !s.Report(ctx, model.Attempt{Email: "a@example.com", Group: model.Group3P, Status: 429}) {
 		t.Fatal("expected Report to signal account switch")
 	}
-	if got := st.upserts[len(st.upserts)-1]; got.ReleasedAt.IsZero() {
-		t.Fatalf("expected released session to be persisted, got=%+v", got)
+	if st.releases != 1 {
+		t.Fatalf("expected released session to be persisted, releases=%d", st.releases)
 	}
 	if _, err := s.Pick(ctx, model.Group3P, nil); err != nil {
 		t.Fatal(err)
@@ -456,6 +456,9 @@ func TestSchedulerDelayedLeaseForFailurePreservesNewBinding(t *testing.T) {
 	base.mu.Lock()
 	base.pickErr = model.ErrNoAccount
 	base.mu.Unlock()
+	st.mu.Lock()
+	before := st.releases // 请求 2 换号时已经释放过旧绑定
+	st.mu.Unlock()
 	close(finishOld)
 	if err := <-oldErrCh; !errors.Is(err, model.ErrNoAccount) {
 		t.Fatalf("期望旧请求回退得到 ErrNoAccount，得到 %v", err)
@@ -464,8 +467,8 @@ func TestSchedulerDelayedLeaseForFailurePreservesNewBinding(t *testing.T) {
 	st.mu.Lock()
 	releases := st.releases
 	st.mu.Unlock()
-	if releases != 0 {
-		t.Fatalf("旧账号 LeaseFor 延迟失败不应持久化释放新绑定，releases=%d", releases)
+	if releases != before {
+		t.Fatalf("旧账号 LeaseFor 延迟失败不应持久化释放新绑定，releases=%d，之前 %d", releases, before)
 	}
 	s.mu.Lock()
 	gotEntry, ok := s.entries[k]
@@ -490,8 +493,8 @@ func TestSchedulerDelayedLeaseForFailurePreservesNewBinding(t *testing.T) {
 	st.mu.Lock()
 	releases = st.releases
 	st.mu.Unlock()
-	if releases != 1 {
-		t.Fatalf("显式 Release 应持久化释放一次，releases=%d", releases)
+	if releases != before+1 {
+		t.Fatalf("显式 Release 应持久化释放一次，releases=%d，之前 %d", releases, before)
 	}
 	s.mu.Lock()
 	_, ok = s.entries[k]
