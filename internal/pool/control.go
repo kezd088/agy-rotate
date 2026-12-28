@@ -372,6 +372,8 @@ func (p *Pool) RemoveAccount(ctx context.Context, email string) error {
 		delete(p.accounts, email)
 		delete(p.failures, email)
 		delete(p.statusVer, email)
+		delete(p.loadApplied, email)
+		delete(p.quotaApplied, email)
 		delete(p.queued, email)
 		for k := range p.cooldowns {
 			if k.email == email {

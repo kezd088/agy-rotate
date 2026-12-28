@@ -180,32 +180,51 @@ func remText(a *model.Account, rem float64) string {
 	return "剩余 " + pct(rem)
 }
 
+type tokenResult struct {
+	tok     string
+	rt      string
+	handled bool
+}
+
 // Token 返回账号的 access token：缓存剩余有效期超过 5 分钟直接返回，否则刷新（同一账号并发只刷新一次）。
 func (p *Pool) Token(ctx context.Context, email string, force bool) (string, error) {
-	key := email
+	p.mu.Lock()
+	orig, ok := p.accounts[email]
+	p.mu.Unlock()
+	if !ok {
+		return "", notFound(email)
+	}
+	res, err := p.tokenFor(ctx, email, orig, force, nil)
+	return res.tok, err
+}
+
+func (p *Pool) tokenFor(ctx context.Context, email string, orig *model.Account, force bool, cs *checkState) (tokenResult, error) {
+	// 带上账号实例指针，删号后重加同一邮箱时新刷新不会搭车到已删除实例的旧单飞上；
+	// 同实例同模式共享一次单飞，避免同一 refresh_token 被并发重复换取。
+	key := fmt.Sprintf("%p:%s", orig, email)
 	if force {
 		// 强制刷新不能并入普通调用：普通调用可能返回刚被上游拒绝的缓存令牌
-		key = "force:" + email
-	} else if tok, ok, err := p.cachedToken(email); err != nil || ok {
-		return tok, err
+		key = "force:" + key
+	} else if tok, ok, err := p.cachedToken(email, orig); err != nil || ok {
+		return tokenResult{tok: tok}, err
 	}
-	return p.tokens.do(ctx, key, func(ctx context.Context) (string, error) {
+	return p.tokens.do(ctx, key, func(ctx context.Context) (tokenResult, error) {
 		if !force {
 			// 上一轮刷新可能刚结束，避免重复刷新
-			if tok, ok, err := p.cachedToken(email); err != nil || ok {
-				return tok, err
+			if tok, ok, err := p.cachedToken(email, orig); err != nil || ok {
+				return tokenResult{tok: tok}, err
 			}
 		}
-		return p.refreshToken(ctx, email)
+		return p.refreshToken(ctx, email, orig, cs)
 	})
 }
 
-func (p *Pool) cachedToken(email string) (string, bool, error) {
+func (p *Pool) cachedToken(email string, orig *model.Account) (string, bool, error) {
 	now := p.now()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	a, ok := p.accounts[email]
-	if !ok {
+	if !ok || a != orig {
 		return "", false, notFound(email)
 	}
 	if a.AccessToken != "" && a.AccessExpiry.Sub(now) > tokenMinTTL {
@@ -214,39 +233,71 @@ func (p *Pool) cachedToken(email string) (string, bool, error) {
 	return "", false, nil
 }
 
-// refreshToken 用 refresh_token 换新令牌并写回；refresh_token 失效时把账号标成需要重新授权。
-func (p *Pool) refreshToken(ctx context.Context, email string) (string, error) {
+// refreshToken 用 refresh_token 换新令牌并写回；仅在账号实例和 refresh_token 仍匹配时更新内存并返回新令牌。
+// 账号级令牌错误由单飞 leader 一次性落盘，避免共享单飞的多个调用方重复写入。
+func (p *Pool) refreshToken(ctx context.Context, email string, orig *model.Account, cs *checkState) (tokenResult, error) {
 	p.mu.Lock()
 	a, ok := p.accounts[email]
 	var rt string
-	if ok {
+	if ok && a == orig {
 		rt = a.RefreshToken
 	}
 	p.mu.Unlock()
-	if !ok {
-		return "", notFound(email)
+	if !ok || a != orig {
+		return tokenResult{}, notFound(email)
 	}
 	if rt == "" {
-		return "", fmt.Errorf("%s 没有 refresh_token，需要重新授权", email)
+		return tokenResult{}, fmt.Errorf("%s 没有 refresh_token，需要重新授权", email)
 	}
 	tok, err := p.api.Refresh(ctx, rt)
 	if err != nil {
 		err = fmt.Errorf("刷新 %s 的令牌失败：%w", email, err)
+		handled := false
 		if st, ok := model.StatusForError(err); ok {
-			p.setStatus(email, st, model.PublicMessage(err), nil, anyVer, "err", err)
+			handled = true
+			if cs != nil {
+				p.setStatus(email, st, model.PublicMessage(err), func(a *model.Account) bool {
+					if !p.acceptLocked(*cs, a, false, true, false) || a.RefreshToken != rt {
+						return false
+					}
+					p.quotaApplied[email] = cs.seq
+					a.CheckedAt = cs.checkedAt
+					return true
+				}, cs.ver, "err", err)
+			} else {
+				p.setStatus(email, st, model.PublicMessage(err), func(a *model.Account) bool {
+					return a == orig && a.RefreshToken == rt
+				}, anyVer, "err", err)
+			}
 		}
-		return "", err
+		return tokenResult{rt: rt, handled: handled}, err
 	}
-	err = p.update(email, func(a *model.Account) {
+	var applied, replaced bool
+	err = p.updateIf(email, func(a *model.Account) bool {
+		if a != orig {
+			replaced = true
+			return false
+		}
+		if a.RefreshToken != rt {
+			return false
+		}
 		a.AccessToken, a.AccessExpiry = tok.AccessToken, tok.Expiry
 		if tok.RefreshToken != "" {
 			a.RefreshToken = tok.RefreshToken
 		}
+		applied = true
+		return true
 	})
-	if errors.Is(err, model.ErrNotFound) {
-		return "", err
+	if errors.Is(err, model.ErrNotFound) || replaced {
+		return tokenResult{}, notFound(email)
 	}
-	return tok.AccessToken, nil
+	if !applied {
+		if curTok, ok, _ := p.cachedToken(email, orig); ok {
+			return tokenResult{tok: curTok}, nil
+		}
+		return tokenResult{rt: rt}, fmt.Errorf("刷新 %s 的令牌已被并发更新取代", email)
+	}
+	return tokenResult{tok: tok.AccessToken, rt: rt}, nil
 }
 
 // Report 回报一次上游尝试的结果，返回 true 表示问题出在账号本身、应换号重放。
@@ -322,51 +373,80 @@ func (p *Pool) rateLimited(at model.Attempt, now time.Time) bool {
 		p.cooldown(at.Email, g, now.Add(hint.Delay), reason, false)
 		return true
 	}
-	p.cooldown(at.Email, g, now.Add(shortCooldown), reason+"，没有等待提示", true)
 	email := at.Email
+	p.mu.Lock()
+	orig := p.accounts[email]
+	p.mu.Unlock()
+	if orig == nil {
+		return true
+	}
+	p.cooldownFor(email, orig, g, now.Add(shortCooldown), reason+"，没有等待提示", true)
 	p.goTask(func(ctx context.Context) {
-		if p.RefreshQuota(ctx, email) == nil {
-			p.extendToReset(email, g)
+		if p.checkFor(ctx, email, orig, checkQuota) == nil {
+			p.extendToReset(email, orig, g)
 		}
 	})
 	return true
 }
 
-// extendToReset 在账号该组额度为 0 时把冷却延长到窗口重置时间。
-func (p *Pool) extendToReset(email string, g model.Group) {
+// extendToReset 在账号该组额度为 0 时把冷却延长到窗口重置时间；在同一把锁内校验实例身份并更新冷却。
+func (p *Pool) extendToReset(email string, orig *model.Account, g model.Group) {
 	now := p.now()
 	var until time.Time
+	var updated, quiet bool
 	p.mu.Lock()
-	if a, ok := p.accounts[email]; ok {
+	if a, ok := p.accounts[email]; ok && a == orig {
 		if rem, ok := a.Quota.Remaining(g, now); ok && rem == 0 {
 			until = a.Quota.ResetAt(g, now)
+			if !until.IsZero() {
+				updated, quiet = p.setCooldownLocked(email, orig, g, now, until, "额度已用尽，等待窗口重置", false)
+			}
 		}
 	}
 	p.mu.Unlock()
-	if !until.IsZero() {
-		p.cooldown(email, g, until, "额度已用尽，等待窗口重置", false)
+	if !updated {
+		return
+	}
+	p.saveCooldown(cdKey{email, g})
+	if !quiet {
+		p.addEvent(model.EventCooldown, email, g,
+			fmt.Sprintf("%s：%s 冷却 %s（%s）", g.Label(), email, fmtDur(until.Sub(now)), "额度已用尽，等待窗口重置"))
 	}
 }
 
 // cooldown 让账号的分组 g 冷却到 until（已有更晚的冷却时保留）并写穿，冷却延长时记事件；
 // quiet 为 true 且原本就在冷却中时只延长、不写事件。
 func (p *Pool) cooldown(email string, g model.Group, until time.Time, reason string, quiet bool) {
+	p.cooldownFor(email, nil, g, until, reason, quiet)
+}
+
+func (p *Pool) cooldownFor(email string, orig *model.Account, g model.Group, until time.Time, reason string, quiet bool) {
 	now := p.now()
-	k := cdKey{email, g}
 	p.mu.Lock()
-	_, exists := p.accounts[email]
-	old, ok := p.cooldowns[k]
-	if !exists || ok && !until.After(old.Until) {
-		p.mu.Unlock()
+	updated, quiet := p.setCooldownLocked(email, orig, g, now, until, reason, quiet)
+	p.mu.Unlock()
+	if !updated {
 		return
 	}
-	quiet = quiet && ok && old.Until.After(now)
-	p.cooldowns[k] = model.Cooldown{Email: email, Group: g, Until: until, Reason: reason}
-	p.mu.Unlock()
-	p.saveCooldown(k)
+	p.saveCooldown(cdKey{email, g})
 	if quiet {
 		return
 	}
 	p.addEvent(model.EventCooldown, email, g,
 		fmt.Sprintf("%s：%s 冷却 %s（%s）", g.Label(), email, fmtDur(until.Sub(now)), reason))
+}
+
+func (p *Pool) setCooldownLocked(email string, orig *model.Account, g model.Group, now, until time.Time, reason string, quiet bool) (bool, bool) {
+	a, exists := p.accounts[email]
+	if !exists || (orig != nil && a != orig) {
+		return false, false
+	}
+	k := cdKey{email, g}
+	old, ok := p.cooldowns[k]
+	if ok && !until.After(old.Until) {
+		return false, false
+	}
+	quiet = quiet && ok && old.Until.After(now)
+	p.cooldowns[k] = model.Cooldown{Email: email, Group: g, Until: until, Reason: reason}
+	return true, quiet
 }

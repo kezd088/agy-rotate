@@ -53,21 +53,24 @@ type Pool struct {
 	log *slog.Logger
 	gap time.Duration // 后台串行检查的间隔，测试里改成 0
 
-	mu        sync.Mutex // 保护下面的内存状态，锁内不做 I/O
-	accounts  map[string]*model.Account
-	cooldowns map[cdKey]model.Cooldown
-	current   map[model.Group]string
-	threshold float64
-	failures  map[string]int       // 连续临时检查失败次数
-	statusVer map[string]int64     // 状态版本，状态真正变化时递增；检查结束时据此判断状态是否被别处改过
-	queued    map[string]time.Time // 推理成功后最近一次排队刷新额度的时间，用于去抖
+	mu           sync.Mutex // 保护下面的内存状态，锁内不做 I/O
+	accounts     map[string]*model.Account
+	cooldowns    map[cdKey]model.Cooldown
+	current      map[model.Group]string
+	threshold    float64
+	failures     map[string]int       // 连续临时检查失败次数
+	statusVer    map[string]int64     // 外部或账号级状态变化版本；检查结束时据此判断状态是否被外部改过
+	checkSeq     int64                // 发起检查和额度查询时单调递增的序号，用于同账号并发定序
+	loadApplied  map[string]int64     // 每个账号已应用 loadCodeAssist 结果的最大序号
+	quotaApplied map[string]int64     // 每个账号已成功提交额度的最大序号
+	queued       map[string]time.Time // 推理成功后最近一次排队刷新额度的时间，用于去抖
 
 	// persistMu 串行化 Store 写入：每次写入都在它之下重新取内存快照，
 	// 所以并发写入时最后落盘的一定是最新状态。
 	persistMu sync.Mutex
 
-	tokens flight[string]   // 令牌刷新单飞
-	checks flight[struct{}] // 额度刷新、Recheck 单飞
+	tokens flight[tokenResult] // 令牌刷新单飞
+	checks flight[struct{}]    // 额度刷新、Recheck 单飞
 
 	taskMu    sync.Mutex // 保证 Run 退出后不再启动后台任务
 	ctx       context.Context
@@ -98,13 +101,15 @@ func New(st model.Store, api model.GoogleAPI, cfg Config, log *slog.Logger) (*Po
 	}
 	p := &Pool{
 		st: st, api: api, cfg: cfg, log: log, gap: checkGap,
-		accounts:  map[string]*model.Account{},
-		cooldowns: map[cdKey]model.Cooldown{},
-		current:   map[model.Group]string{},
-		threshold: cfg.Threshold,
-		failures:  map[string]int{},
-		statusVer: map[string]int64{},
-		queued:    map[string]time.Time{},
+		accounts:     map[string]*model.Account{},
+		cooldowns:    map[cdKey]model.Cooldown{},
+		current:      map[model.Group]string{},
+		threshold:    cfg.Threshold,
+		failures:     map[string]int{},
+		statusVer:    map[string]int64{},
+		loadApplied:  map[string]int64{},
+		quotaApplied: map[string]int64{},
+		queued:       map[string]time.Time{},
 	}
 	p.ctx, p.stop = context.WithCancel(context.Background())
 
@@ -173,15 +178,26 @@ func (p *Pool) shutdown() {
 
 // update 在锁内修改账号并写穿 Store。
 func (p *Pool) update(email string, fn func(a *model.Account)) error {
+	return p.updateIf(email, func(a *model.Account) bool {
+		fn(a)
+		return true
+	})
+}
+
+// updateIf 在锁内条件修改账号；fn 返回 false 时不改 UpdatedAt 也不写 Store。
+func (p *Pool) updateIf(email string, fn func(a *model.Account) bool) error {
 	p.mu.Lock()
 	a, ok := p.accounts[email]
-	if ok {
-		fn(a)
+	changed := ok && fn(a)
+	if changed {
 		a.UpdatedAt = p.now()
 	}
 	p.mu.Unlock()
 	if !ok {
 		return notFound(email)
+	}
+	if !changed {
+		return nil
 	}
 	return p.saveAccount(email)
 }
@@ -189,23 +205,26 @@ func (p *Pool) update(email string, fn func(a *model.Account)) error {
 // anyVer 表示 setStatus 不比较状态版本。
 const anyVer = -1
 
-// setStatus 设置账号状态（fn 可同时修改其他字段），状态真正变化时递增状态版本并写 status 事件。
-// ver 不是 anyVer 时表示调用方是检查：检查开始后状态版本变过（状态被别处改了），整个检查结果都放弃，fn 也不执行。
-// attrs 只附在事件日志里，不写入看板可见的 StatusDetail 和 Event.Detail。
-func (p *Pool) setStatus(email string, st model.Status, detail string, fn func(a *model.Account), ver int64, attrs ...any) {
+// setStatus 设置账号状态（fn 可做额外校验并同时修改其他字段，返回 false 时整体放弃）；
+// ver 不是 anyVer 时表示调用方是检查：检查开始后状态版本变过时放弃本次写入。
+// 外部改状态（anyVer，即使目标状态相同）和检查写入非 active 状态变化时会递增 statusVer；
+// 检查恢复为 active 不递增，以便并发中更新发起的检查仍能提交最新额度。attrs 只附在事件日志里，不写入看板可见字段。
+func (p *Pool) setStatus(email string, st model.Status, detail string, fn func(a *model.Account) bool, ver int64, attrs ...any) {
 	var changed bool
-	err := p.update(email, func(a *model.Account) {
+	err := p.updateIf(email, func(a *model.Account) bool {
 		if ver != anyVer && p.statusVer[email] != ver {
-			return
+			return false
 		}
-		if fn != nil {
-			fn(a)
+		if fn != nil && !fn(a) {
+			return false
 		}
-		if changed = a.Status != st; changed {
+		changed = a.Status != st
+		if ver == anyVer || (st != model.StatusActive && (changed || st == model.StatusReauthRequired)) {
 			p.statusVer[email]++
 		}
 		a.Status, a.StatusDetail = st, detail
 		delete(p.failures, email)
+		return true
 	})
 	if err != nil || !changed {
 		return
