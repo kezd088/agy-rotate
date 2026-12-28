@@ -62,6 +62,8 @@ func (p *Pool) runCheck(ctx context.Context, email string, mode checkMode) error
 	}
 	a.CheckedAt = p.now() // 各条结束路径都会写穿 Store
 	ver := p.statusVer[email]
+	p.checkSeq++
+	seq := p.checkSeq
 	project := a.Project
 	// 非 active/error 的号额度接口能通不代表已恢复，要重新看 loadCodeAssist
 	load := mode != checkQuota || project == "" || a.Status != model.StatusActive && a.Status != model.StatusError
@@ -71,12 +73,12 @@ func (p *Pool) runCheck(ctx context.Context, email string, mode checkMode) error
 
 	tok, err := p.Token(ctx, email, force)
 	if err != nil {
-		return p.checkFailed(email, err, ver)
+		return p.checkFailed(email, err, ver, seq)
 	}
 	if load {
 		ca, err := p.api.LoadCodeAssist(ctx, tok)
 		if err != nil {
-			return p.checkFailed(email, err, ver)
+			return p.checkFailed(email, err, ver, seq)
 		}
 		if ca.Project != "" {
 			project = ca.Project
@@ -97,21 +99,30 @@ func (p *Pool) runCheck(ctx context.Context, email string, mode checkMode) error
 			return err
 		}
 	}
+	// 先后按发出额度查询的时刻算：取令牌和 loadCodeAssist 可能很慢，期间别的检查已经查过一次
+	p.mu.Lock()
+	p.checkSeq++
+	seq = p.checkSeq
+	p.mu.Unlock()
 	q, err := p.api.QuotaSummary(ctx, tok, project)
 	if err != nil {
-		return p.checkFailed(email, err, ver)
+		return p.checkFailed(email, err, ver, seq)
 	}
 	// Quota 只整体替换、不原地修改，State 和 Store 快照可以安全共享指针
 	p.setStatus(email, model.StatusActive, "", func(a *model.Account) {
-		a.Quota = &q
 		a.ValidationURL = ""
+		// 不同方式的检查可以并发，先发出的查询可能后返回，不能用旧额度盖掉新额度
+		if seq > p.quotaSeq[email] {
+			a.Quota, p.quotaSeq[email] = &q, seq
+		}
 	}, ver)
 	return nil
 }
 
 // checkFailed 处理检查失败：账号层面的问题直接改状态；临时错误只记在 StatusDetail，
-// 连续 maxCheckFailures 次才把 active 改成 error。检查期间状态被别处改过时不动状态和说明。
-func (p *Pool) checkFailed(email string, err error, ver int64) error {
+// 连续 maxCheckFailures 次才把 active 改成 error。检查期间状态被别处改过、或更晚发起的检查已经成功时，
+// 临时错误已经过时，不动状态和说明。
+func (p *Pool) checkFailed(email string, err error, ver, seq int64) error {
 	if errors.Is(err, model.ErrNotFound) {
 		return err
 	}
@@ -122,7 +133,7 @@ func (p *Pool) checkFailed(email string, err error, ver int64) error {
 	}
 	var toError bool
 	p.update(email, func(a *model.Account) {
-		if p.statusVer[email] != ver {
+		if p.statusVer[email] != ver || seq < p.quotaSeq[email] {
 			return
 		}
 		p.failures[email]++

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -476,4 +477,339 @@ func TestCheckFailedSanitizesUpstreamBody(t *testing.T) {
 			t.Fatalf("异步刷新失败进入 error 状态时，日志应保留原始响应体：%s", e.log.String())
 		}
 	})
+}
+
+type checkHookAPI struct {
+	*fakeAPI
+	onLoad  func(ctx context.Context, email string) (model.CodeAssist, error)
+	onQuota func(ctx context.Context, email, project string) (model.Quota, error)
+}
+
+func (a *checkHookAPI) LoadCodeAssist(ctx context.Context, at string) (model.CodeAssist, error) {
+	if a.onLoad != nil {
+		return a.onLoad(ctx, emailOfAT(at))
+	}
+	return a.fakeAPI.LoadCodeAssist(ctx, at)
+}
+
+func (a *checkHookAPI) QuotaSummary(ctx context.Context, at, proj string) (model.Quota, error) {
+	if a.onQuota != nil {
+		return a.onQuota(ctx, emailOfAT(at), proj)
+	}
+	return a.fakeAPI.QuotaSummary(ctx, at, proj)
+}
+
+func newHookPool(t *testing.T, st model.Store, api model.GoogleAPI, clk *clock) *Pool {
+	t.Helper()
+	p, err := New(st, api, Config{Now: clk.Now}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.gap = 0
+	t.Cleanup(p.tasks.Wait)
+	return p
+}
+
+// callGate 拦截第 target 次调用，提供 entered 信号和可重复调用的 release 函数。
+type callGate struct {
+	mu      sync.Mutex
+	count   int
+	target  int
+	entered chan struct{}
+	release chan struct{}
+	unblock func()
+}
+
+func newCallGate(t *testing.T, target int) *callGate {
+	t.Helper()
+	g := &callGate{
+		target:  target,
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	g.unblock = sync.OnceFunc(func() { close(g.release) })
+	t.Cleanup(g.unblock)
+	return g
+}
+
+func (g *callGate) hit() int {
+	g.mu.Lock()
+	g.count++
+	n := g.count
+	g.mu.Unlock()
+	if n == g.target {
+		close(g.entered)
+		<-g.release
+	}
+	return n
+}
+
+func waitGate(t *testing.T, entered <-chan struct{}, done <-chan error) {
+	t.Helper()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("后台检查在进入钩子前已退出：%v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("等待后台检查进入钩子超时")
+	}
+}
+
+func waitDone(t *testing.T, done <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(5 * time.Second):
+		t.Fatal("等待后台检查完成超时")
+		return nil
+	}
+}
+
+func TestStaleQuotaResponseDoesNotOverwriteNewer(t *testing.T) {
+	st := newFakeStore()
+	st.accounts["a@x"] = acct("a@x", pro(0.9, 1))
+	st.accounts["b@x"] = acct("b@x", pro(0.9, 1))
+	st.settings["current.gemini"] = "a@x"
+	clk := &clock{t: t0}
+
+	g := newCallGate(t, 1)
+	api := &checkHookAPI{
+		fakeAPI: newFakeAPI(clk),
+		onQuota: func(ctx context.Context, email, _ string) (model.Quota, error) {
+			if g.hit() == 1 {
+				return *pro(0.80, 1), nil
+			}
+			return *pro(0.05, 1), nil
+		},
+	}
+
+	p := newHookPool(t, st, api, clk)
+	ctx := context.Background()
+
+	oldDone := make(chan error, 1)
+	go func() { oldDone <- p.RefreshQuota(ctx, "a@x") }()
+	waitGate(t, g.entered, oldDone)
+
+	clk.Advance(time.Minute)
+	if err := p.Recheck(ctx, "a@x"); err != nil {
+		t.Fatal(err)
+	}
+	afterNew := st.account(t, "a@x")
+	eq(t, "新复查落盘 5%", afterNew.Quota.Groups[0].Buckets[0].Remaining, 0.05)
+
+	clk.Advance(time.Minute)
+	g.unblock()
+	if err := waitDone(t, oldDone); err != nil {
+		t.Fatal(err)
+	}
+	got := st.account(t, "a@x")
+	eq(t, "旧响应不得覆盖为 80%", got.Quota.Groups[0].Buckets[0].Remaining, 0.05)
+	eq(t, "被放弃的旧响应不回退 CheckedAt", got.CheckedAt, afterNew.CheckedAt)
+
+	l, err := p.Pick(ctx, gem, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "下次选号应因 5% <= 10% 切到 b@x", l.Email, "b@x")
+}
+
+func TestStaleFailuresDoNotClobberNewerSuccess(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		failStage string
+		err       error
+	}{
+		{"旧QuotaSummary临时失败", "quota", errTemp},
+		{"旧LoadCodeAssist临时失败", "load", errTemp},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newFakeStore()
+			st.accounts["a@x"] = acct("a@x", pro(0.9, 1))
+			clk := &clock{t: t0}
+
+			g := newCallGate(t, 1)
+			baseAPI := newFakeAPI(clk)
+			api := &checkHookAPI{
+				fakeAPI: baseAPI,
+				onLoad: func(ctx context.Context, email string) (model.CodeAssist, error) {
+					if tc.failStage == "load" && g.hit() == 1 {
+						return model.CodeAssist{}, tc.err
+					}
+					return baseAPI.LoadCodeAssist(ctx, atPrefix+email+"#1")
+				},
+				onQuota: func(ctx context.Context, email, _ string) (model.Quota, error) {
+					if tc.failStage == "quota" && g.hit() == 1 {
+						return model.Quota{}, tc.err
+					}
+					return *pro(0.35, 1), nil
+				},
+			}
+
+			p := newHookPool(t, st, api, clk)
+			ctx := context.Background()
+
+			oldDone := make(chan error, 1)
+			if tc.failStage == "load" {
+				go func() { oldDone <- p.Recheck(ctx, "a@x") }()
+			} else {
+				go func() { oldDone <- p.RefreshQuota(ctx, "a@x") }()
+			}
+			waitGate(t, g.entered, oldDone)
+
+			clk.Advance(time.Minute)
+			if tc.failStage == "load" {
+				if err := p.RefreshQuota(ctx, "a@x"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := p.Recheck(ctx, "a@x"); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			clk.Advance(time.Minute)
+			g.unblock()
+			if err := waitDone(t, oldDone); !errors.Is(err, tc.err) {
+				t.Fatalf("期望旧请求返回 %v，得到 %v", tc.err, err)
+			}
+			got := st.account(t, "a@x")
+			eq(t, "保持 active", got.Status, model.StatusActive)
+			eq(t, "保持较新额度", got.Quota.Groups[0].Buckets[0].Remaining, 0.35)
+			eq(t, "旧失败不得污染状态说明", got.StatusDetail, "")
+			eq(t, "旧失败不得累加失败计数", p.failures["a@x"], 0)
+		})
+	}
+}
+
+func TestRefreshQuotaDoesNotDropRecheckLoadCodeAssistOutcome(t *testing.T) {
+	tosErr := &model.APIError{Op: "loadCodeAssist", Status: 403, Reason: "TOS_VIOLATION"}
+	for _, tc := range []struct {
+		name       string
+		ca         model.CodeAssist
+		caErr      error
+		wantStatus model.Status
+	}{
+		{"ValidationURL不被无load的RefreshQuota吞掉", model.CodeAssist{Project: project, ValidationURL: "https://accounts.google.com/verify"}, nil, model.StatusValidationRequired},
+		{"TOS_VIOLATION不被无load的RefreshQuota吞掉", model.CodeAssist{}, tosErr, model.StatusTOSSuspended},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newFakeStore()
+			st.accounts["a@x"] = acct("a@x", pro(0.9, 1))
+			clk := &clock{t: t0}
+
+			loadGate := newCallGate(t, 1)
+			api := &checkHookAPI{
+				fakeAPI: newFakeAPI(clk),
+				onLoad: func(ctx context.Context, email string) (model.CodeAssist, error) {
+					loadGate.hit()
+					return tc.ca, tc.caErr
+				},
+			}
+
+			p := newHookPool(t, st, api, clk)
+			ctx := context.Background()
+
+			recheckDone := make(chan error, 1)
+			go func() { recheckDone <- p.Recheck(ctx, "a@x") }()
+			waitGate(t, loadGate.entered, recheckDone)
+
+			// 并发 RefreshQuota（load=false）先成功提交额度。
+			if err := p.RefreshQuota(ctx, "a@x"); err != nil {
+				t.Fatal(err)
+			}
+
+			// 放行 Recheck 的 LoadCodeAssist 结果：账号级结论仍要生效。
+			loadGate.unblock()
+			err := waitDone(t, recheckDone)
+			if tc.caErr != nil && !errors.Is(err, tc.caErr) {
+				t.Fatalf("期望返回 %v，得到 %v", tc.caErr, err)
+			}
+			if tc.caErr == nil && err != nil {
+				t.Fatalf("期望 nil，得到 %v", err)
+			}
+			eq(t, "LoadCodeAssist 状态结果生效", st.account(t, "a@x").Status, tc.wantStatus)
+		})
+	}
+}
+
+func TestRemoveAndReaddIgnoresInflightCheck(t *testing.T) {
+	st := newFakeStore()
+	st.accounts["a@x"] = acct("a@x", pro(0.9, 1))
+	clk := &clock{t: t0}
+	oldGate, newGate := newCallGate(t, 1), newCallGate(t, 1)
+	api := &checkHookAPI{
+		fakeAPI: newFakeAPI(clk),
+		onQuota: func(ctx context.Context, email, _ string) (model.Quota, error) {
+			if oldGate.hit() == 1 {
+				return *pro(0.12, 1), nil
+			}
+			newGate.hit()
+			return *pro(0.77, 1), nil
+		},
+	}
+	p := newHookPool(t, st, api, clk)
+	ctx := context.Background()
+
+	oldDone := make(chan error, 1)
+	go func() { oldDone <- p.RefreshQuota(ctx, "a@x") }()
+	waitGate(t, oldGate.entered, oldDone)
+	if err := p.RemoveAccount(ctx, "a@x"); err != nil {
+		t.Fatal(err)
+	}
+	addDone := make(chan error, 1)
+	go func() {
+		_, err := p.AddAccount(ctx, model.OAuthToken{Email: "a@x", RefreshToken: rtPrefix + "a@x#new"}, "")
+		addDone <- err
+	}()
+	waitGate(t, newGate.entered, addDone)
+
+	oldGate.unblock()
+	if err := waitDone(t, oldDone); err != nil {
+		t.Fatal(err)
+	}
+	if st.account(t, "a@x").Quota != nil {
+		t.Fatal("删除前发起的检查不应写到重新添加的账号上")
+	}
+	newGate.unblock()
+	if err := waitDone(t, addDone); err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "新账号写入自己的额度", st.account(t, "a@x").Quota.Groups[0].Buckets[0].Remaining, 0.77)
+}
+
+func TestSlowLoadCodeAssistKeepsItsLaterQuota(t *testing.T) {
+	st := newFakeStore()
+	st.accounts["a@x"] = acct("a@x", pro(0.9, 1))
+	clk := &clock{t: t0}
+	loadGate, quotaGate := newCallGate(t, 1), newCallGate(t, 0)
+	api := &checkHookAPI{
+		fakeAPI: newFakeAPI(clk),
+		onLoad: func(ctx context.Context, email string) (model.CodeAssist, error) {
+			loadGate.hit()
+			return model.CodeAssist{Project: project, PaidTier: "Google AI Pro"}, nil
+		},
+		onQuota: func(ctx context.Context, email, _ string) (model.Quota, error) {
+			if quotaGate.hit() == 1 {
+				return *pro(0.80, 1), nil
+			}
+			return *pro(0.05, 1), nil
+		},
+	}
+	p := newHookPool(t, st, api, clk)
+	ctx := context.Background()
+
+	recheckDone := make(chan error, 1)
+	go func() { recheckDone <- p.Recheck(ctx, "a@x") }()
+	waitGate(t, loadGate.entered, recheckDone)
+	if err := p.RefreshQuota(ctx, "a@x"); err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "刷新先写入", st.account(t, "a@x").Quota.Groups[0].Buckets[0].Remaining, 0.80)
+
+	loadGate.unblock()
+	if err := waitDone(t, recheckDone); err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "复查更晚发出的额度查询生效", st.account(t, "a@x").Quota.Groups[0].Buckets[0].Remaining, 0.05)
 }
