@@ -33,6 +33,27 @@ func TestComposeRendersRemoteGatewaySettings(t *testing.T) {
 			t.Errorf("compose 缺少 %q", want)
 		}
 	}
+	escaped, err := Compose(ComposeParams{Image: "agy-rotate:local", WebPort: 18130, ProxyPort: 18131, TZ: "Asia/Singapore", PublicURL: "https://agy.home.example/app$v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(escaped, "AGY_ROTATE_PUBLIC_URL: https://agy.home.example/app$$v1") {
+		t.Fatalf("compose 未转义 PublicURL 中的 $: %s", escaped)
+	}
+	quoted, err := Compose(ComposeParams{Image: "agy-rotate:local", WebPort: 18130, ProxyPort: 18131, TZ: "Asia/Singapore", PublicURL: "http://localhost:18220/sub$1:"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(quoted, "AGY_ROTATE_PUBLIC_URL: 'http://localhost:18220/sub$$1:'") {
+		t.Fatalf("compose 未对末尾冒号 URL 加单引号: %s", quoted)
+	}
+	apos, err := Compose(ComposeParams{Image: "agy-rotate:local", WebPort: 18130, ProxyPort: 18131, TZ: "Asia/Singapore", PublicURL: "http://localhost:18220/a'"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(apos, "AGY_ROTATE_PUBLIC_URL: 'http://localhost:18220/a'''") {
+		t.Fatalf("compose 未正确转义单引号 URL: %s", apos)
+	}
 }
 
 // runShim 用假的原版 agy（打印参数和 HTTPS_PROXY）执行包装脚本。

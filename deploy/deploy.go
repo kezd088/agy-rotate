@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"text/template"
+	"unicode"
 )
 
 //go:embed compose.yaml.tmpl
@@ -80,6 +81,8 @@ func Compose(p ComposeParams) (string, error) {
 	}
 	if p.PublicURL == "" {
 		p.PublicURL = "http://127.0.0.1:" + strconv.Itoa(p.WebPort)
+	} else {
+		p.PublicURL = composePublicURLValue(p.PublicURL)
 	}
 	if p.SessionIdle == "" {
 		p.SessionIdle = "30m"
@@ -88,6 +91,18 @@ func Compose(p ComposeParams) (string, error) {
 		p.AllowedTargets = "daily-cloudcode-pa.googleapis.com"
 	}
 	return render(composeTmpl, p)
+}
+
+// composePublicURLValue 转义 Docker Compose 变量插值字符 $，并在包含末尾冒号或 YAML 特殊字符时安全加引号。
+func composePublicURLValue(raw string) string {
+	escaped := strings.ReplaceAll(raw, "$", "$$")
+	if strings.IndexFunc(escaped, func(r rune) bool { return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' }) >= 0 {
+		return strconv.Quote(escaped)
+	}
+	if strings.HasSuffix(escaped, ":") || strings.ContainsAny(escaped, "#'\"") || strings.IndexFunc(escaped, unicode.IsSpace) >= 0 {
+		return "'" + strings.ReplaceAll(escaped, "'", "''") + "'"
+	}
+	return escaped
 }
 
 // Shim 渲染 agy 包装脚本。

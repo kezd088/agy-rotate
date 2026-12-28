@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -176,8 +177,20 @@ func TestServerURLDiscoversCustomWebPortFromCompose(t *testing.T) {
 		},
 		{
 			name:      "去掉引号和行内注释，跳过注释行",
-			compose:   "      # AGY_ROTATE_PUBLIC_URL: https://commented.invalid\r\n      AGY_ROTATE_PUBLIC_URL: \"https://gw.example.test/\" # prod\r\n      AGY_ROTATE_PROXY_LISTEN: '0.0.0.0:18221' # proxy\r\n",
+			compose:   "      # AGY_ROTATE_PUBLIC_URL: https://commented.invalid\r\n      AGY_ROTATE_PUBLIC_URL: \"https://gw.example.test/\" # \"prod\"\r\n      AGY_ROTATE_PROXY_LISTEN: '0.0.0.0:18221' # proxy\r\n",
 			wantURL:   "https://gw.example.test",
+			wantProxy: "127.0.0.1:18221",
+		},
+		{
+			name:      "大写协议、转义美元符、单引号包裹与未加引号末尾撇号",
+			compose:   "      AGY_ROTATE_PUBLIC_URL: HTTP://127.0.0.1:18220/app$$v1'\n      AGY_ROTATE_PROXY_LISTEN: '0.0.0.0:18221' # proxy\n",
+			wantURL:   "HTTP://127.0.0.1:18220/app$v1'",
+			wantProxy: "127.0.0.1:18221",
+		},
+		{
+			name:      "单引号标量中的双撇号与末尾冒号还原",
+			compose:   "      AGY_ROTATE_PUBLIC_URL: 'http://localhost:18220/sub$$1:''a''' # prod\n      AGY_ROTATE_PROXY_LISTEN: 0.0.0.0:18221\n",
+			wantURL:   "http://localhost:18220/sub$1:'a'",
 			wantProxy: "127.0.0.1:18221",
 		},
 		{
@@ -346,4 +359,205 @@ func TestCmdShimProtectsThirdPartyWrapperMentioningMarker(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(ownDir, "agy")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("自有 shim 卸载后仍存在: err=%v", err)
 	}
+}
+
+func captureCmdSetup(t *testing.T, args []string) (string, error) {
+	t.Helper()
+	origStdout := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	os.Stdout = w
+	defer func() { os.Stdout = origStdout }()
+	runErr := cmdSetup(context.Background(), args)
+	_ = w.Close()
+	os.Stdout = origStdout
+	out, readErr := io.ReadAll(r)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	return string(out), runErr
+}
+
+func TestCmdSetupLocalModeResetsRemotePublicURL(t *testing.T) {
+	setupEnv := func(t *testing.T) (string, string) {
+		t.Helper()
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("PATH", t.TempDir())
+		t.Setenv("AGY_ROTATE_SERVER", "")
+		t.Setenv("AGY_ROTATE_PROXY", "")
+		t.Setenv("AGY_ROTATE_PUBLIC_URL", "")
+		t.Setenv("AGY_ROTATE_REMOTE_ENABLED", "")
+		t.Setenv("AGY_ROTATE_WEB_PORT", "")
+		t.Setenv("AGY_ROTATE_PROXY_PORT", "")
+		t.Setenv("AGY_ROTATE_WEB_BIND", "")
+		t.Setenv("AGY_ROTATE_PROXY_BIND", "")
+		t.Setenv("AGY_ROTATE_CLIENT_SECRET", "test-secret")
+		dir := filepath.Join(home, ".config", "agy-rotate-docker")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeEnvFile(filepath.Join(dir, ".env"), map[string]string{
+			"AGY_ROTATE_CLIENT_ID":     "test-client-id",
+			"AGY_ROTATE_CLIENT_SECRET": "test-secret",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return home, dir
+	}
+
+	t.Run("全生命周期切换：新本机 -> 中心 -> 本机默认（含 shell 导出旧中心地址）-> 本机显式地址 -> 中心复跑", func(t *testing.T) {
+		_, dir := setupEnv(t)
+
+		// 1. 新目录本机默认（即使 shell 导出旧 AGY_ROTATE_PUBLIC_URL 也不污染本机模式）
+		t.Setenv("AGY_ROTATE_PUBLIC_URL", "https://stale-shell.example.test")
+		out, err := captureCmdSetup(t, []string{"--dir", dir, "--web-port", "18220"})
+		if err != nil {
+			t.Fatalf("fresh local setup: %v", err)
+		}
+		if !strings.Contains(out, "http://127.0.0.1:18220") {
+			t.Fatalf("fresh local stdout missing dashboard URL:\n%s", out)
+		}
+		if got := serverURL(); got != "http://127.0.0.1:18220" {
+			t.Fatalf("fresh local serverURL() = %q, want http://127.0.0.1:18220", got)
+		}
+
+		// 2. 切到远程中心模式（含路径中的 $ 字符，验证 Compose 转义与 serverURL 还原一致）
+		t.Setenv("AGY_ROTATE_PUBLIC_URL", "")
+		out, err = captureCmdSetup(t, []string{
+			"--dir", dir, "--remote", "--public-url", "HTTPS://gateway.example.test/app$v1/", "--admin-password", "secret-pass", "--web-port", "18120",
+		})
+		if err != nil {
+			t.Fatalf("remote setup: %v", err)
+		}
+		if !strings.Contains(out, "https://gateway.example.test/app$v1") {
+			t.Fatalf("remote stdout missing normalized URL:\n%s", out)
+		}
+		remoteEnv := readEnvFile(filepath.Join(dir, ".env"))
+		savedHash := remoteEnv["AGY_ROTATE_ADMIN_PASSWORD_HASH"]
+		savedBoot := remoteEnv["AGY_ROTATE_BOOTSTRAP_TOKEN"]
+		if savedHash == "" || savedBoot == "" {
+			t.Fatalf("remote credentials missing: hash=%q boot=%q", savedHash, savedBoot)
+		}
+		if got := serverURL(); got != "https://gateway.example.test/app$v1" {
+			t.Fatalf("remote serverURL() = %q", got)
+		}
+
+		// 3. 切回本机模式（未传 --public-url 且 shell 仍导出旧远程地址）：清除 .env 残留，保留远程凭据，compose/serverURL/提示一致指向本机端口
+		t.Setenv("AGY_ROTATE_PUBLIC_URL", "https://gateway.example.test/app$v1")
+		out, err = captureCmdSetup(t, []string{"--dir", dir, "--remote=false", "--web-port", "18220"})
+		if err != nil {
+			t.Fatalf("switch to local default: %v", err)
+		}
+		if !strings.Contains(out, "http://127.0.0.1:18220") {
+			t.Fatalf("local default stdout missing http://127.0.0.1:18220:\n%s", out)
+		}
+		env := readEnvFile(filepath.Join(dir, ".env"))
+		if env["AGY_ROTATE_REMOTE_ENABLED"] != "false" {
+			t.Fatalf("AGY_ROTATE_REMOTE_ENABLED = %q, want false", env["AGY_ROTATE_REMOTE_ENABLED"])
+		}
+		if _, exists := env["AGY_ROTATE_PUBLIC_URL"]; exists {
+			t.Fatalf("本机模式 .env 不应残留 AGY_ROTATE_PUBLIC_URL=%q", env["AGY_ROTATE_PUBLIC_URL"])
+		}
+		if env["AGY_ROTATE_ADMIN_PASSWORD_HASH"] != savedHash || env["AGY_ROTATE_BOOTSTRAP_TOKEN"] != savedBoot {
+			t.Fatalf("切回本机模式不应丢失已保存的管理员哈希或注册 token")
+		}
+		compose, err := os.ReadFile(filepath.Join(dir, "compose.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(compose), "AGY_ROTATE_PUBLIC_URL: http://127.0.0.1:18220") || !strings.Contains(string(compose), "AGY_ROTATE_REMOTE_ENABLED: false") {
+			t.Fatalf("unexpected compose.yaml:\n%s", compose)
+		}
+		if got := serverURL(); got != "http://127.0.0.1:18220" {
+			t.Fatalf("local default serverURL() = %q, want http://127.0.0.1:18220", got)
+		}
+
+		// 4. 本机模式显式指定 --public-url（127.0.0.1、含 $ 与末尾冒号、含末尾撇号）
+		for _, tc := range []struct {
+			flagVal     string
+			wantURL     string
+			wantCompose string
+		}{
+			{"http://127.0.0.1:18220/", "http://127.0.0.1:18220", "AGY_ROTATE_PUBLIC_URL: http://127.0.0.1:18220"},
+			{"HTTP://localhost:18220/sub$1/", "http://localhost:18220/sub$1", "AGY_ROTATE_PUBLIC_URL: http://localhost:18220/sub$$1"},
+			{"http://localhost:18220/sub$1:", "http://localhost:18220/sub$1:", "AGY_ROTATE_PUBLIC_URL: 'http://localhost:18220/sub$$1:'"},
+			{"http://localhost:18220/a'", "http://localhost:18220/a'", "AGY_ROTATE_PUBLIC_URL: 'http://localhost:18220/a'''"},
+		} {
+			out, err = captureCmdSetup(t, []string{
+				"--dir", dir, "--remote=false", "--web-port", "18220", "--public-url", tc.flagVal,
+			})
+			if err != nil {
+				t.Fatalf("local explicit %q: %v", tc.flagVal, err)
+			}
+			if !strings.Contains(out, tc.wantURL) {
+				t.Fatalf("local explicit stdout missing %q:\n%s", tc.wantURL, out)
+			}
+			if _, exists := readEnvFile(filepath.Join(dir, ".env"))["AGY_ROTATE_PUBLIC_URL"]; exists {
+				t.Fatalf("本机模式显式 --public-url 后 .env 不应残留 AGY_ROTATE_PUBLIC_URL")
+			}
+			compose, err = os.ReadFile(filepath.Join(dir, "compose.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(compose), tc.wantCompose) {
+				t.Fatalf("compose.yaml missing %q:\n%s", tc.wantCompose, compose)
+			}
+			if got := serverURL(); got != tc.wantURL {
+				t.Fatalf("serverURL() = %q, want %q", got, tc.wantURL)
+			}
+		}
+
+		// 5. 切回远程模式并省略 --public-url 复跑：对 .env 中手工写入的非规范远程地址自动规整，同时保留凭据
+		t.Setenv("AGY_ROTATE_PUBLIC_URL", "")
+		seeded := readEnvFile(filepath.Join(dir, ".env"))
+		seeded["AGY_ROTATE_PUBLIC_URL"] = "HTTPS://gw2.example.test///"
+		if err := writeEnvFile(filepath.Join(dir, ".env"), seeded); err != nil {
+			t.Fatal(err)
+		}
+		out, err = captureCmdSetup(t, []string{"--dir", dir, "--remote"})
+		if err != nil {
+			t.Fatalf("re-run remote without --public-url: %v", err)
+		}
+		if !strings.Contains(out, "https://gw2.example.test") {
+			t.Fatalf("re-run remote stdout missing https://gw2.example.test:\n%s", out)
+		}
+		env = readEnvFile(filepath.Join(dir, ".env"))
+		if env["AGY_ROTATE_PUBLIC_URL"] != "https://gw2.example.test" || env["AGY_ROTATE_ADMIN_PASSWORD_HASH"] != savedHash || env["AGY_ROTATE_BOOTSTRAP_TOKEN"] != savedBoot {
+			t.Fatalf("re-run remote env mismatch: %#v", env)
+		}
+		compose, err = os.ReadFile(filepath.Join(dir, "compose.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(compose), "AGY_ROTATE_PUBLIC_URL: https://gw2.example.test\n") {
+			t.Fatalf("re-run remote compose.yaml not normalized:\n%s", compose)
+		}
+		if got := serverURL(); got != "https://gw2.example.test" {
+			t.Fatalf("re-run remote serverURL() = %q", got)
+		}
+	})
+
+	t.Run("非法 --public-url 返回明确错误", func(t *testing.T) {
+		_, dir := setupEnv(t)
+		for _, bad := range []string{
+			"///",
+			"localhost:18220",
+			"ftp://gateway.example.test",
+			"https://",
+			"http://:18220",
+			"\nhttp://127.0.0.1:18220",
+			"http://127.0.0.1:18220\nFOO: bar",
+			"http://127.0.0.1:18220/q?a=\u0085b",
+			"http://127.0.0.1:18220/q?a=\u2028b",
+			"http://127.0.0.1:18220 # comment",
+		} {
+			if _, err := captureCmdSetup(t, []string{"--dir", dir, "--remote=false", "--public-url", bad}); err == nil {
+				t.Errorf("cmdSetup(--public-url %q) should fail", bad)
+			}
+		}
+	})
 }

@@ -12,10 +12,12 @@ import (
 	"github.com/riba2534/agy-rotate/internal/gateway"
 	"github.com/riba2534/agy-rotate/internal/googleapi"
 	"github.com/riba2534/agy-rotate/internal/oauthprofile"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 func cmdSetup(ctx context.Context, args []string) error {
@@ -32,6 +34,12 @@ func cmdSetup(ctx context.Context, args []string) error {
 	webBind := fs.String("web-bind", envOr("AGY_ROTATE_WEB_BIND", "127.0.0.1"), "看板宿主机绑定地址")
 	proxyBind := fs.String("proxy-bind", envOr("AGY_ROTATE_PROXY_BIND", "127.0.0.1"), "代理宿主机绑定地址")
 	_ = fs.Parse(args)
+	publicFlagSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "public-url" {
+			publicFlagSet = true
+		}
+	})
 
 	if err := os.MkdirAll(filepath.Join(*dir, "data"), 0o700); err != nil {
 		return err
@@ -89,11 +97,21 @@ func cmdSetup(ctx context.Context, args []string) error {
 	}
 	env["AGY_ROTATE_UID"] = strconv.Itoa(os.Getuid())
 	env["AGY_ROTATE_GID"] = strconv.Itoa(os.Getgid())
+	var composePublicURL string
 	if *remote {
 		env["AGY_ROTATE_REMOTE_ENABLED"] = "true"
-		if strings.TrimSpace(*publicURL) != "" {
-			env["AGY_ROTATE_PUBLIC_URL"] = strings.TrimRight(strings.TrimSpace(*publicURL), "/")
+		public, err := normalizePublicURL(*publicURL)
+		if err != nil {
+			return err
 		}
+		if public != "" {
+			env["AGY_ROTATE_PUBLIC_URL"] = public
+		} else if existing, err := normalizePublicURL(env["AGY_ROTATE_PUBLIC_URL"]); err != nil {
+			return err
+		} else if existing != "" {
+			env["AGY_ROTATE_PUBLIC_URL"] = existing
+		}
+		composePublicURL = env["AGY_ROTATE_PUBLIC_URL"]
 		if strings.TrimSpace(*adminPassword) != "" {
 			h, err := auth.HashPassword(*adminPassword)
 			if err != nil {
@@ -118,6 +136,16 @@ func cmdSetup(ctx context.Context, args []string) error {
 		env["AGY_ROTATE_BOOTSTRAP_TOKEN"] = strings.TrimSpace(*bootstrapToken)
 	} else {
 		env["AGY_ROTATE_REMOTE_ENABLED"] = "false"
+		// 切回本机模式时清除 .env 中残留的远程公开地址，避免 compose.yaml 与宿主 serverURL() 继续指向旧中心；
+		// 仅在命令行显式传入 --public-url 时覆盖本机默认地址，不沿用 shell 环境变量里的旧中心地址。
+		delete(env, "AGY_ROTATE_PUBLIC_URL")
+		if publicFlagSet {
+			public, err := normalizePublicURL(*publicURL)
+			if err != nil {
+				return err
+			}
+			composePublicURL = public
+		}
 	}
 	if err := writeEnvFile(envPath, env); err != nil {
 		return err
@@ -125,7 +153,7 @@ func cmdSetup(ctx context.Context, args []string) error {
 
 	compose, err := deploy.Compose(deploy.ComposeParams{
 		Image: *image, WebPort: *webPort, ProxyPort: *proxyPort, WebBind: *webBind, ProxyBind: *proxyBind, TZ: *tz,
-		PublicURL: env["AGY_ROTATE_PUBLIC_URL"], RemoteEnabled: *remote,
+		PublicURL: composePublicURL, RemoteEnabled: *remote,
 		SessionIdle: envOr("AGY_ROTATE_SESSION_IDLE", "30m"), AllowedTargets: envOr("AGY_ROTATE_ALLOWED_TARGETS", certs.DailyHost),
 	})
 	if err != nil {
@@ -135,6 +163,10 @@ func cmdSetup(ctx context.Context, args []string) error {
 	if err := fsutil.WriteFile(composePath, []byte(compose), 0o644); err != nil {
 		return err
 	}
+	dashboardURL := composePublicURL
+	if dashboardURL == "" {
+		dashboardURL = fmt.Sprintf("http://127.0.0.1:%d", *webPort)
+	}
 	if *remote {
 		fmt.Printf("机器注册 token（只显示这一次）：%s\n", env["AGY_ROTATE_BOOTSTRAP_TOKEN"])
 	}
@@ -143,8 +175,33 @@ func cmdSetup(ctx context.Context, args []string) error {
 下一步：
   1. 在仓库里构建镜像：make image
   2. 启动服务：docker compose -f %s up -d
-  3. 导入账号或在看板上添加账号：http://127.0.0.1:%d
+  3. 导入账号或在看板上添加账号：%s
   4. 安装 agy 包装脚本：agy-rotate shim install
-`, *dir, composePath, *webPort)
+`, *dir, composePath, dashboardURL)
 	return nil
+}
+
+func normalizePublicURL(raw string) (string, error) {
+	for _, r := range raw {
+		if unicode.IsControl(r) || (unicode.IsSpace(r) && r != ' ') {
+			return "", fmt.Errorf("无效的 --public-url %q：不能包含控制字符或换行", raw)
+		}
+	}
+	trimmed := strings.Trim(raw, " ")
+	if trimmed == "" {
+		return "", nil
+	}
+	if strings.ContainsRune(trimmed, ' ') {
+		return "", fmt.Errorf("无效的 --public-url %q：不能包含空白字符", trimmed)
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" || u.Hostname() == "" {
+		return "", fmt.Errorf("无效的 --public-url %q：需要包含 http:// 或 https:// 以及主机名", trimmed)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", fmt.Errorf("无效的 --public-url %q：仅支持 http 或 https", trimmed)
+	}
+	u.Scheme = scheme
+	return strings.TrimRight(u.String(), "/"), nil
 }
