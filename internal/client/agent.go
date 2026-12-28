@@ -21,6 +21,7 @@ import (
 const (
 	maxBody     = 64 << 20
 	forwardPath = "/gateway/v1/forward"
+	tunnelPath  = "/gateway/v1/tunnel"
 )
 
 type AgentConfig struct {
@@ -231,7 +232,7 @@ func (a *Agent) relayTunnel(w http.ResponseWriter, r *http.Request, host string)
 	})
 	stopClose := context.AfterFunc(reqCtx, closeAll)
 
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, a.server.ResolveReference(&url.URL{Path: "/gateway/v1/tunnel"}).String(), pr)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, a.gatewayURL(tunnelPath), pr)
 	if err != nil {
 		stopClose()
 		reqCancel()
@@ -291,8 +292,7 @@ func (a *Agent) forward(w http.ResponseWriter, r *http.Request, host string) {
 		writeAgentError(w, http.StatusRequestEntityTooLarge, "request body too large")
 		return
 	}
-	target := a.server.ResolveReference(&url.URL{Path: forwardPath})
-	req, err := http.NewRequestWithContext(r.Context(), r.Method, target.String(), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(r.Context(), r.Method, a.gatewayURL(forwardPath), bytes.NewReader(body))
 	if err != nil {
 		writeAgentError(w, http.StatusBadGateway, "build gateway request failed")
 		return
@@ -319,6 +319,17 @@ func (a *Agent) forward(w http.ResponseWriter, r *http.Request, host string) {
 		// 已经开始写响应，只能中止连接，避免下游把截断的流当成完整响应。
 		panic(http.ErrAbortHandler)
 	}
+}
+
+// gatewayURL 在中心网关基准地址之后拼接接口路径，保留反向代理的子路径前缀
+// （与 client install/status 保持一致），同时剥离基准地址可能自带的查询参数与片段。
+func (a *Agent) gatewayURL(endpoint string) string {
+	u := *a.server
+	u.RawQuery = ""
+	u.ForceQuery = false
+	u.Fragment = ""
+	u.RawFragment = ""
+	return strings.TrimRight(u.String(), "/") + endpoint
 }
 
 func streamResponse(w http.ResponseWriter, resp *http.Response) error {

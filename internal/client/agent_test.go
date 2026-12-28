@@ -398,22 +398,26 @@ func TestAgentCancelTearsDownActiveConnections(t *testing.T) {
 	}
 }
 
+func startRelayAgent(t *testing.T, http2 bool, pathPrefix string, h http.HandlerFunc) (*net.TCPConn, <-chan struct{}) {
+	t.Helper()
+	central, hc := startCentral(t, http2, h)
+	a, err := NewAgent(AgentConfig{Server: central.URL + pathPrefix, Token: "agy_machine_t", Session: "agy-session", CADir: t.TempDir(), HTTP: hc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	var once sync.Once
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer once.Do(func() { close(done) })
+		a.ServeHTTP(w, r)
+	}))
+	t.Cleanup(s.Close)
+	return dialCONNECT(t, strings.TrimPrefix(s.URL, "http://"), "www.googleapis.com:443"), done
+}
+
 func TestAgentRelayTunnelLifecycle(t *testing.T) {
 	startRelay := func(t *testing.T, http2 bool, h http.HandlerFunc) (*net.TCPConn, <-chan struct{}) {
-		t.Helper()
-		central, hc := startCentral(t, http2, h)
-		a, err := NewAgent(AgentConfig{Server: central.URL, Token: "agy_machine_t", Session: "agy-session", CADir: t.TempDir(), HTTP: hc})
-		if err != nil {
-			t.Fatal(err)
-		}
-		done := make(chan struct{})
-		var once sync.Once
-		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			defer once.Do(func() { close(done) })
-			a.ServeHTTP(w, r)
-		}))
-		t.Cleanup(s.Close)
-		return dialCONNECT(t, strings.TrimPrefix(s.URL, "http://"), "www.googleapis.com:443"), done
+		return startRelayAgent(t, http2, "", h)
 	}
 
 	for _, http2 := range []bool{false, true} {
@@ -533,5 +537,158 @@ func TestAgentUsesConfiguredDial(t *testing.T) {
 	a.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1internal:generateContent", strings.NewReader(`{}`)))
 	if rec.Code != http.StatusBadGateway || dialed.Load() != "gateway.example.test:443" {
 		t.Fatalf("status=%d dialed=%v", rec.Code, dialed.Load())
+	}
+}
+
+func TestAgentGatewayURL(t *testing.T) {
+	cases := []struct {
+		name        string
+		server      string
+		wantForward string
+		wantTunnel  string
+	}{
+		{
+			name:        "根路径",
+			server:      "https://gateway.example.test",
+			wantForward: "https://gateway.example.test/gateway/v1/forward",
+			wantTunnel:  "https://gateway.example.test/gateway/v1/tunnel",
+		},
+		{
+			name:        "根路径带多个尾部斜杠",
+			server:      "https://gateway.example.test///",
+			wantForward: "https://gateway.example.test/gateway/v1/forward",
+			wantTunnel:  "https://gateway.example.test/gateway/v1/tunnel",
+		},
+		{
+			name:        "单层子路径前缀",
+			server:      "https://gateway.example.test/agy",
+			wantForward: "https://gateway.example.test/agy/gateway/v1/forward",
+			wantTunnel:  "https://gateway.example.test/agy/gateway/v1/tunnel",
+		},
+		{
+			name:        "多层子路径带尾斜杠",
+			server:      "https://gateway.example.test/corp/v1/agy/",
+			wantForward: "https://gateway.example.test/corp/v1/agy/gateway/v1/forward",
+			wantTunnel:  "https://gateway.example.test/corp/v1/agy/gateway/v1/tunnel",
+		},
+		{
+			name:        "保留内部重复斜杠与字面父目录段",
+			server:      "https://gateway.example.test/corp//old/../agy/",
+			wantForward: "https://gateway.example.test/corp//old/../agy/gateway/v1/forward",
+			wantTunnel:  "https://gateway.example.test/corp//old/../agy/gateway/v1/tunnel",
+		},
+		{
+			name:        "保留已转义路径段与末尾编码斜杠",
+			server:      "https://gateway.example.test/team%2Fa/my%20agy%2F",
+			wantForward: "https://gateway.example.test/team%2Fa/my%20agy%2F/gateway/v1/forward",
+			wantTunnel:  "https://gateway.example.test/team%2Fa/my%20agy%2F/gateway/v1/tunnel",
+		},
+		{
+			name:        "保留编码点段",
+			server:      "https://gateway.example.test/%2e%2e/agy",
+			wantForward: "https://gateway.example.test/%2e%2e/agy/gateway/v1/forward",
+			wantTunnel:  "https://gateway.example.test/%2e%2e/agy/gateway/v1/tunnel",
+		},
+		{
+			name:        "IPv6 与用户信息",
+			server:      "https://user:pass@[::1]:8443/agy/",
+			wantForward: "https://user:pass@[::1]:8443/agy/gateway/v1/forward",
+			wantTunnel:  "https://user:pass@[::1]:8443/agy/gateway/v1/tunnel",
+		},
+		{
+			name:        "根路径无斜杠时剥离查询参数与片段",
+			server:      "https://gateway.example.test?foo=bar#frag",
+			wantForward: "https://gateway.example.test/gateway/v1/forward",
+			wantTunnel:  "https://gateway.example.test/gateway/v1/tunnel",
+		},
+		{
+			name:        "剥离尾部带斜杠的查询参数与片段",
+			server:      "https://gateway.example.test/agy/?foo=bar/#frag/",
+			wantForward: "https://gateway.example.test/agy/gateway/v1/forward",
+			wantTunnel:  "https://gateway.example.test/agy/gateway/v1/tunnel",
+		},
+		{
+			name:        "剥离空查询问号",
+			server:      "https://gateway.example.test/agy/?",
+			wantForward: "https://gateway.example.test/agy/gateway/v1/forward",
+			wantTunnel:  "https://gateway.example.test/agy/gateway/v1/tunnel",
+		},
+	}
+	caDir := t.TempDir()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, err := NewAgent(AgentConfig{Server: tc.server, Token: "t", Session: "s", CADir: caDir})
+			if err != nil {
+				t.Fatalf("NewAgent(%q): %v", tc.server, err)
+			}
+			if got := a.gatewayURL(forwardPath); got != tc.wantForward {
+				t.Errorf("gatewayURL(forward) = %q, want %q", got, tc.wantForward)
+			}
+			if got := a.gatewayURL(tunnelPath); got != tc.wantTunnel {
+				t.Errorf("gatewayURL(tunnel) = %q, want %q", got, tc.wantTunnel)
+			}
+		})
+	}
+}
+
+func TestAgentPreservesGatewayPathPrefix(t *testing.T) {
+	t.Run("forward_and_escaped_prefix", func(t *testing.T) {
+		central := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.EscapedPath() != "/team%2Fa/agy/gateway/v1/forward" {
+				t.Errorf("gateway escaped path = %q, want /team%%2Fa/agy/gateway/v1/forward", r.URL.EscapedPath())
+			}
+			if r.URL.RawQuery != "" || r.URL.ForceQuery {
+				t.Errorf("gateway query = %q (force=%v), want empty", r.URL.RawQuery, r.URL.ForceQuery)
+			}
+			if got := r.Header.Get("X-Agy-Target-Path"); got != "/v1internal:generate%20Content?" {
+				t.Errorf("X-Agy-Target-Path = %q, want /v1internal:generate%%20Content?", got)
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "ok-prefix")
+		}))
+		defer central.Close()
+
+		a, err := NewAgent(AgentConfig{
+			Server:  central.URL + "/team%2Fa/agy/?ignored=1/#frag/",
+			Token:   "agy_machine_t",
+			Session: "agy-session",
+			CADir:   t.TempDir(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:1/v1internal:generate%20Content?", strings.NewReader(`{}`))
+		rr := httptest.NewRecorder()
+		a.forward(rr, req, "daily-cloudcode-pa.googleapis.com")
+		if rr.Code != http.StatusOK || rr.Body.String() != "ok-prefix" {
+			t.Fatalf("response %d %q", rr.Code, rr.Body.String())
+		}
+	})
+
+	for _, http2 := range []bool{false, true} {
+		proto := map[bool]string{false: "http1", true: "http2"}[http2]
+		t.Run("relay_tunnel/"+proto, func(t *testing.T) {
+			c, done := startRelayAgent(t, http2, "/prefix/agy/", func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/prefix/agy/gateway/v1/tunnel" {
+					t.Errorf("tunnel path = %q, want /prefix/agy/gateway/v1/tunnel", r.URL.Path)
+				}
+				rc := startDuplex(t, w, r, http2)
+				if rc == nil {
+					return
+				}
+				if err := readExpect(r.Body, "ping"); err != nil {
+					t.Errorf("read ping: %v", err)
+					return
+				}
+				_, _ = io.WriteString(w, "pong")
+				_ = rc.Flush()
+			})
+			_, _ = io.WriteString(c, "ping")
+			if err := readExpect(c, "pong"); err != nil {
+				t.Fatal(err)
+			}
+			_ = c.Close()
+			waitDone(t, done, "relay exit")
+		})
 	}
 }
