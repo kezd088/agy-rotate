@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -14,6 +15,7 @@ import (
 	"github.com/riba2534/agy-rotate/internal/oauthprofile"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -32,6 +34,12 @@ func cmdSetup(ctx context.Context, args []string) error {
 	webBind := fs.String("web-bind", envOr("AGY_ROTATE_WEB_BIND", "127.0.0.1"), "看板宿主机绑定地址")
 	proxyBind := fs.String("proxy-bind", envOr("AGY_ROTATE_PROXY_BIND", "127.0.0.1"), "代理宿主机绑定地址")
 	_ = fs.Parse(args)
+	publicFlagSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "public-url" {
+			publicFlagSet = true
+		}
+	})
 
 	if err := os.MkdirAll(filepath.Join(*dir, "data"), 0o700); err != nil {
 		return err
@@ -89,11 +97,18 @@ func cmdSetup(ctx context.Context, args []string) error {
 	}
 	env["AGY_ROTATE_UID"] = strconv.Itoa(os.Getuid())
 	env["AGY_ROTATE_GID"] = strconv.Itoa(os.Getgid())
+	var composePublicURL string
 	if *remote {
 		env["AGY_ROTATE_REMOTE_ENABLED"] = "true"
-		if strings.TrimSpace(*publicURL) != "" {
-			env["AGY_ROTATE_PUBLIC_URL"] = strings.TrimRight(strings.TrimSpace(*publicURL), "/")
+		// 没有指定时沿用 .env 里已有的公开地址
+		public, err := normalizePublicURL(cmp.Or(strings.TrimSpace(*publicURL), env["AGY_ROTATE_PUBLIC_URL"]))
+		if err != nil {
+			return err
 		}
+		if public != "" {
+			env["AGY_ROTATE_PUBLIC_URL"] = public
+		}
+		composePublicURL = public
 		if strings.TrimSpace(*adminPassword) != "" {
 			h, err := auth.HashPassword(*adminPassword)
 			if err != nil {
@@ -118,6 +133,19 @@ func cmdSetup(ctx context.Context, args []string) error {
 		env["AGY_ROTATE_BOOTSTRAP_TOKEN"] = strings.TrimSpace(*bootstrapToken)
 	} else {
 		env["AGY_ROTATE_REMOTE_ENABLED"] = "false"
+		// 清掉 .env 里原来的中心地址，否则 compose.yaml 和本机命令会继续指向旧中心。
+		// 只认命令行传入的 --public-url，不沿用 shell 环境变量里的旧地址。
+		if old := env["AGY_ROTATE_PUBLIC_URL"]; old != "" {
+			fmt.Printf("已清除 .env 里的公开地址 %s，以后恢复中心模式要重新带上 --public-url\n", old)
+		}
+		delete(env, "AGY_ROTATE_PUBLIC_URL")
+		if publicFlagSet {
+			public, err := normalizePublicURL(*publicURL)
+			if err != nil {
+				return err
+			}
+			composePublicURL = public
+		}
 	}
 	if err := writeEnvFile(envPath, env); err != nil {
 		return err
@@ -125,7 +153,7 @@ func cmdSetup(ctx context.Context, args []string) error {
 
 	compose, err := deploy.Compose(deploy.ComposeParams{
 		Image: *image, WebPort: *webPort, ProxyPort: *proxyPort, WebBind: *webBind, ProxyBind: *proxyBind, TZ: *tz,
-		PublicURL: env["AGY_ROTATE_PUBLIC_URL"], RemoteEnabled: *remote,
+		PublicURL: composePublicURL, RemoteEnabled: *remote,
 		SessionIdle: envOr("AGY_ROTATE_SESSION_IDLE", "30m"), AllowedTargets: envOr("AGY_ROTATE_ALLOWED_TARGETS", certs.DailyHost),
 	})
 	if err != nil {
@@ -135,6 +163,10 @@ func cmdSetup(ctx context.Context, args []string) error {
 	if err := fsutil.WriteFile(composePath, []byte(compose), 0o644); err != nil {
 		return err
 	}
+	dashboardURL := composePublicURL
+	if dashboardURL == "" {
+		dashboardURL = fmt.Sprintf("http://127.0.0.1:%d", *webPort)
+	}
 	if *remote {
 		fmt.Printf("机器注册 token（只显示这一次）：%s\n", env["AGY_ROTATE_BOOTSTRAP_TOKEN"])
 	}
@@ -143,8 +175,20 @@ func cmdSetup(ctx context.Context, args []string) error {
 下一步：
   1. 在仓库里构建镜像：make image
   2. 启动服务：docker compose -f %s up -d
-  3. 导入账号或在看板上添加账号：http://127.0.0.1:%d
+  3. 导入账号或在看板上添加账号：%s
   4. 安装 agy 包装脚本：agy-rotate shim install
-`, *dir, composePath, *webPort)
+`, *dir, composePath, dashboardURL)
 	return nil
+}
+
+// publicURLPattern 只接受协议、主机、端口和普通路径，这样写进 .env 和 compose.yaml 时都不用转义。
+var publicURLPattern = regexp.MustCompile(`^https?://(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9._-]+)(:[0-9]+)?(/[A-Za-z0-9._~%/-]*)?$`)
+
+// normalizePublicURL 去掉首尾空白和末尾的斜杠；空值原样返回，表示没有指定。
+func normalizePublicURL(raw string) (string, error) {
+	value := strings.TrimSpace(raw)
+	if value != "" && !publicURLPattern.MatchString(value) {
+		return "", fmt.Errorf("公开地址 %q 无效：格式应为 https://主机[:端口][/路径]，不能带查询参数和特殊字符", value)
+	}
+	return strings.TrimRight(value, "/"), nil
 }
