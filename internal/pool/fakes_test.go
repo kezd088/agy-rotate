@@ -185,6 +185,15 @@ func (s *fakeStore) SetSetting(_ context.Context, key, value string) error {
 	return nil
 }
 
+func (s *fakeStore) SetCurrent(_ context.Context, groups []model.Group, email string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, g := range groups {
+		s.settings[g.CurrentKey()] = email
+	}
+	return nil
+}
+
 func (s *fakeStore) Close() error { return nil }
 
 func (s *fakeStore) account(t *testing.T, email string) model.Account {

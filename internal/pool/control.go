@@ -312,6 +312,8 @@ func (p *Pool) upsert(items []model.ImportItem) ([]string, model.ImportResult, e
 
 // SetCurrent 把账号设为各分组的当前账号；额度数据里明确没有的分组（免费号的 3p）跳过。
 func (p *Pool) SetCurrent(ctx context.Context, email string) error {
+	p.persistMu.Lock()
+	defer p.persistMu.Unlock()
 	var groups []model.Group
 	var details []string
 	p.mu.Lock()
@@ -325,7 +327,6 @@ func (p *Pool) SetCurrent(ctx context.Context, email string) error {
 		if old == email || a.Quota != nil && a.Quota.Find(g) == nil {
 			continue
 		}
-		p.current[g] = email
 		d := fmt.Sprintf("%s：手动切到 %s", g.Label(), email)
 		if old != "" {
 			d += "（原为 " + old + "）"
@@ -333,10 +334,10 @@ func (p *Pool) SetCurrent(ctx context.Context, email string) error {
 		groups, details = append(groups, g), append(details, d)
 	}
 	p.mu.Unlock()
+	if err := p.commitCurrent(ctx, groups, email); err != nil {
+		return err
+	}
 	for i, g := range groups {
-		if err := p.saveCurrent(g); err != nil {
-			return err
-		}
 		p.addEvent(model.EventSwitch, email, g, details[i])
 	}
 	return nil

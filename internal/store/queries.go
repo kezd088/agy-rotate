@@ -216,7 +216,20 @@ func (s *Store) GetSetting(ctx context.Context, key string) (string, error) {
 	return v, err
 }
 
+const setSettingSQL = `REPLACE INTO settings (key, value) VALUES (?, ?)`
+
+func (s *Store) SetCurrent(ctx context.Context, groups []model.Group, email string) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		for _, g := range groups {
+			if _, err := tx.ExecContext(ctx, setSettingSQL, g.CurrentKey(), email); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 func (s *Store) SetSetting(ctx context.Context, key, value string) error {
-	_, err := s.db.ExecContext(ctx, `REPLACE INTO settings (key, value) VALUES (?, ?)`, key, value)
+	_, err := s.db.ExecContext(ctx, setSettingSQL, key, value)
 	return err
 }

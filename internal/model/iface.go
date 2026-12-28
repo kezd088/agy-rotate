@@ -34,6 +34,8 @@ type Store interface {
 	// GetSetting 不存在时返回 ""、nil。
 	GetSetting(ctx context.Context, key string) (string, error)
 	SetSetting(ctx context.Context, key, value string) error
+	// SetCurrent 在一个事务中设置所有指定分组的当前账号。
+	SetCurrent(ctx context.Context, groups []Group, email string) error
 
 	Close() error
 }
