@@ -37,9 +37,6 @@ const (
 	keyThreshold = "threshold"
 )
 
-// currentKey 是分组当前账号在设置表里的 key，例如 current.gemini。
-func currentKey(g model.Group) string { return "current." + string(g) }
-
 type cdKey struct {
 	email string
 	group model.Group
@@ -139,7 +136,7 @@ func New(st model.Store, api model.GoogleAPI, cfg Config, log *slog.Logger) (*Po
 		}
 	}
 	for _, g := range model.Groups {
-		v, err := st.GetSetting(ctx, currentKey(g))
+		v, err := st.GetSetting(ctx, g.CurrentKey())
 		if err != nil {
 			return nil, fmt.Errorf("读取设置：%w", err)
 		}
@@ -274,7 +271,7 @@ func (p *Pool) saveSetting(key string, read func() string) error {
 }
 
 func (p *Pool) saveCurrent(g model.Group) error {
-	return p.saveSetting(currentKey(g), func() string { return p.current[g] })
+	return p.saveSetting(g.CurrentKey(), func() string { return p.current[g] })
 }
 
 // addEvent 写一条看板事件，同时记日志；attrs 只附在日志里，不写入看板事件。

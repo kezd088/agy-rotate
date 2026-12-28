@@ -12,7 +12,9 @@ type Store interface {
 	GetAccount(ctx context.Context, email string) (Account, error)
 	// UpsertAccount 按 Email 整行写入（包括令牌和 Quota）。
 	UpsertAccount(ctx context.Context, a Account) error
-	// DeleteAccount 同时删除该账号的冷却记录；不存在时返回 ErrNotFound。
+	// UpsertAccounts 在同一事务里写入整批账号。
+	UpsertAccounts(ctx context.Context, accounts []Account) error
+	// DeleteAccount 在同一事务中删除账号、冷却记录和指向该账号的当前分组设置；不存在时返回 ErrNotFound。
 	DeleteAccount(ctx context.Context, email string) error
 
 	ListCooldowns(ctx context.Context) ([]Cooldown, error)
@@ -34,6 +36,8 @@ type Store interface {
 	// GetSetting 不存在时返回 ""、nil。
 	GetSetting(ctx context.Context, key string) (string, error)
 	SetSetting(ctx context.Context, key, value string) error
+	// SetCurrent 在一个事务中设置所有指定分组的当前账号。
+	SetCurrent(ctx context.Context, groups []Group, email string) error
 
 	Close() error
 }

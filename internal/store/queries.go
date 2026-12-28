@@ -67,6 +67,25 @@ func (s *Store) GetAccount(ctx context.Context, email string) (model.Account, er
 }
 
 func (s *Store) UpsertAccount(ctx context.Context, a model.Account) error {
+	return upsertAccount(ctx, s.db, a)
+}
+
+func (s *Store) UpsertAccounts(ctx context.Context, accounts []model.Account) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		for _, a := range accounts {
+			if err := upsertAccount(ctx, tx, a); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+type executor interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func upsertAccount(ctx context.Context, db executor, a model.Account) error {
 	var quota any
 	if a.Quota != nil {
 		b, err := json.Marshal(a.Quota)
@@ -75,7 +94,7 @@ func (s *Store) UpsertAccount(ctx context.Context, a model.Account) error {
 		}
 		quota = string(b)
 	}
-	_, err := s.db.ExecContext(ctx, `REPLACE INTO accounts (`+accountCols+`)
+	_, err := db.ExecContext(ctx, `REPLACE INTO accounts (`+accountCols+`)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.Email, a.RefreshToken, a.AccessToken, nanos(a.AccessExpiry), a.Project, a.TierID, a.TierName,
 		a.PaidTier, a.Status, a.StatusDetail, a.ValidationURL, a.Enabled, a.Note, quota,
@@ -94,8 +113,15 @@ func (s *Store) DeleteAccount(ctx context.Context, email string) error {
 		} else if n == 0 {
 			return model.ErrNotFound
 		}
-		_, err = tx.ExecContext(ctx, `DELETE FROM cooldowns WHERE email = ?`, email)
-		return err
+		if _, err := tx.ExecContext(ctx, `DELETE FROM cooldowns WHERE email = ?`, email); err != nil {
+			return err
+		}
+		for _, g := range model.Groups {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key = ? AND value = ?`, g.CurrentKey(), email); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
@@ -216,7 +242,20 @@ func (s *Store) GetSetting(ctx context.Context, key string) (string, error) {
 	return v, err
 }
 
+const setSettingSQL = `REPLACE INTO settings (key, value) VALUES (?, ?)`
+
+func (s *Store) SetCurrent(ctx context.Context, groups []model.Group, email string) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		for _, g := range groups {
+			if _, err := tx.ExecContext(ctx, setSettingSQL, g.CurrentKey(), email); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 func (s *Store) SetSetting(ctx context.Context, key, value string) error {
-	_, err := s.db.ExecContext(ctx, `REPLACE INTO settings (key, value) VALUES (?, ?)`, key, value)
+	_, err := s.db.ExecContext(ctx, setSettingSQL, key, value)
 	return err
 }

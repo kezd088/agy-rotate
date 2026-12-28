@@ -47,6 +47,9 @@ const (
 // Groups 是看板和轮换逻辑处理的全部分组，按展示顺序排列。
 var Groups = []Group{GroupGemini, Group3P}
 
+// CurrentKey 是分组当前账号在设置表里的 key，例如 current.gemini。
+func (g Group) CurrentKey() string { return "current." + string(g) }
+
 // Label 返回分组的中文名，例如 "Gemini 组"。
 func (g Group) Label() string {
 	switch g {
