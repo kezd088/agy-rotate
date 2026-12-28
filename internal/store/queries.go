@@ -113,8 +113,15 @@ func (s *Store) DeleteAccount(ctx context.Context, email string) error {
 		} else if n == 0 {
 			return model.ErrNotFound
 		}
-		_, err = tx.ExecContext(ctx, `DELETE FROM cooldowns WHERE email = ?`, email)
-		return err
+		if _, err := tx.ExecContext(ctx, `DELETE FROM cooldowns WHERE email = ?`, email); err != nil {
+			return err
+		}
+		for _, g := range model.Groups {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key = ? AND value = ?`, g.CurrentKey(), email); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 

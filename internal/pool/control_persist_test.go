@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/riba2534/agy-rotate/internal/model"
 	"github.com/riba2534/agy-rotate/internal/store"
@@ -155,4 +156,41 @@ func TestImportWriteFailure(t *testing.T) {
 	s, err := d.pool().State(ctx)
 	d.must(err)
 	eq(t, "重载后账号数", len(s.Accounts), 4)
+}
+
+func TestRemoveAccountWriteFailure(t *testing.T) {
+	for _, event := range []string{"DELETE ON accounts", "DELETE ON cooldowns", "DELETE ON settings"} {
+		t.Run(event, func(t *testing.T) {
+			ctx := t.Context()
+			d := newControlDB(t, "a")
+			p := d.pool()
+			d.must(p.SetCurrent(ctx, "a"))
+			p.cooldown("a", p3, t0.Add(time.Hour), "test", false)
+			restore := d.reject(event)
+			if err := p.RemoveAccount(ctx, "a"); err == nil {
+				t.Fatal("删除写入失败应报错")
+			}
+			for _, pool := range []*Pool{p, d.pool()} {
+				s, err := pool.State(ctx)
+				d.must(err)
+				eqSlice(t, "账号保留", names(s.Accounts), []string{"a"})
+				eq(t, "冷却保留", len(s.Accounts[0].Cooldowns), 1)
+				eq(t, "当前账号保留", s.Current[gem], "a")
+				eq(t, "无删除事件", len(s.Events), 3)
+				l, err := pool.Pick(ctx, gem, nil)
+				d.must(err)
+				eq(t, "仍能选号", l.Email, "a")
+			}
+			restore()
+			d.must(p.RemoveAccount(ctx, "a"))
+			for _, pool := range []*Pool{p, d.pool()} {
+				s, err := pool.State(ctx)
+				d.must(err)
+				eq(t, "重试后已删除", len(s.Accounts), 0)
+				eq(t, "清理冷却", len(pool.cooldowns), 0)
+				eq(t, "清理所有当前分组", len(s.Current), 0)
+				eq(t, "仅一次删除事件", len(s.Events), 4)
+			}
+		})
+	}
 }

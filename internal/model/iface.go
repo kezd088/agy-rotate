@@ -14,7 +14,7 @@ type Store interface {
 	UpsertAccount(ctx context.Context, a Account) error
 	// UpsertAccounts 在同一事务里写入整批账号。
 	UpsertAccounts(ctx context.Context, accounts []Account) error
-	// DeleteAccount 同时删除该账号的冷却记录；不存在时返回 ErrNotFound。
+	// DeleteAccount 在同一事务中删除账号、冷却记录和指向该账号的当前分组设置；不存在时返回 ErrNotFound。
 	DeleteAccount(ctx context.Context, email string) error
 
 	ListCooldowns(ctx context.Context) ([]Cooldown, error)

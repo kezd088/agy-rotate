@@ -267,10 +267,6 @@ func (p *Pool) saveSetting(key string, read func() string) error {
 	return nil
 }
 
-func (p *Pool) saveCurrent(g model.Group) error {
-	return p.saveSetting(g.CurrentKey(), func() string { return p.current[g] })
-}
-
 // commitCurrent 在事务提交后一次性发布各组的新选择。手动和自动切换都持有 persistMu 调用。
 func (p *Pool) commitCurrent(ctx context.Context, groups []model.Group, email string) error {
 	if len(groups) == 0 {

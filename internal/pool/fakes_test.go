@@ -99,6 +99,11 @@ func (s *fakeStore) DeleteAccount(_ context.Context, email string) error {
 		return model.ErrNotFound
 	}
 	delete(s.accounts, email)
+	for _, g := range model.Groups {
+		if s.settings[g.CurrentKey()] == email {
+			delete(s.settings, g.CurrentKey())
+		}
+	}
 	for k := range s.cooldowns {
 		if k.email == email {
 			delete(s.cooldowns, k)

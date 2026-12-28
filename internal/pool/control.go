@@ -3,7 +3,6 @@ package pool
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -392,12 +391,19 @@ func (p *Pool) SetEnabled(ctx context.Context, email string, enabled bool) error
 
 // RemoveAccount 删除账号及其冷却；它是某分组的当前账号时清掉该分组的 current。
 func (p *Pool) RemoveAccount(ctx context.Context, email string) error {
-	var cleared []model.Group
-	// 持有 persistMu 删除，避免并发的 saveAccount 把账号写回去
+	// 与导入、切换和账号快照写入串行。事务失败时保留原账号和全部关联状态。
 	p.persistMu.Lock()
+	defer p.persistMu.Unlock()
 	p.mu.Lock()
 	_, ok := p.accounts[email]
-	if ok {
+	p.mu.Unlock()
+	if !ok {
+		return notFound(email)
+	}
+	err := p.st.DeleteAccount(ctx, email)
+	if err == nil {
+		var cleared []model.Group
+		p.mu.Lock()
 		delete(p.accounts, email)
 		delete(p.failures, email)
 		delete(p.statusVer, email)
@@ -413,26 +419,14 @@ func (p *Pool) RemoveAccount(ctx context.Context, email string) error {
 				cleared = append(cleared, g)
 			}
 		}
+		p.mu.Unlock()
+		detail := "删除账号 " + email
+		for _, g := range cleared {
+			detail += "，" + g.Label() + "暂无当前账号"
+		}
+		p.addEvent(model.EventAccount, email, "", detail)
 	}
-	p.mu.Unlock()
-	var err error
-	if ok {
-		err = p.st.DeleteAccount(context.Background(), email)
-	}
-	p.persistMu.Unlock()
-	if !ok {
-		return notFound(email)
-	}
-	if err != nil && !errors.Is(err, model.ErrNotFound) {
-		return err
-	}
-	detail := "删除账号 " + email
-	for _, g := range cleared {
-		p.saveCurrent(g)
-		detail += "，" + g.Label() + "暂无当前账号"
-	}
-	p.addEvent(model.EventAccount, email, "", detail)
-	return nil
+	return err
 }
 
 // SetThreshold 设置换号阈值，范围 [0, 0.9]。
