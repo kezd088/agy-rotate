@@ -60,6 +60,8 @@ type Pool struct {
 	threshold float64
 	failures  map[string]int       // 连续临时检查失败次数
 	statusVer map[string]int64     // 状态版本，状态真正变化时递增；检查结束时据此判断状态是否被别处改过
+	checkSeq  int64                // 检查的先后序号，检查开始和发出额度查询时各取一次
+	quotaSeq  map[string]int64     // 写入当前额度的那次查询的序号；更早发出的查询晚返回时不能覆盖它
 	queued    map[string]time.Time // 推理成功后最近一次排队刷新额度的时间，用于去抖
 
 	// persistMu 串行化 Store 写入：每次写入都在它之下重新取内存快照，
@@ -104,6 +106,7 @@ func New(st model.Store, api model.GoogleAPI, cfg Config, log *slog.Logger) (*Po
 		threshold: cfg.Threshold,
 		failures:  map[string]int{},
 		statusVer: map[string]int64{},
+		quotaSeq:  map[string]int64{},
 		queued:    map[string]time.Time{},
 	}
 	p.ctx, p.stop = context.WithCancel(context.Background())

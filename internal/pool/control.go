@@ -371,7 +371,7 @@ func (p *Pool) RemoveAccount(ctx context.Context, email string) error {
 	if ok {
 		delete(p.accounts, email)
 		delete(p.failures, email)
-		delete(p.statusVer, email)
+		p.statusVer[email]++ // 不删除：同一邮箱马上重新添加时，删除前发起的检查不能写到新账号上
 		delete(p.queued, email)
 		for k := range p.cooldowns {
 			if k.email == email {
