@@ -777,3 +777,39 @@ func TestRemoveAndReaddIgnoresInflightCheck(t *testing.T) {
 	}
 	eq(t, "新账号写入自己的额度", st.account(t, "a@x").Quota.Groups[0].Buckets[0].Remaining, 0.77)
 }
+
+func TestSlowLoadCodeAssistKeepsItsLaterQuota(t *testing.T) {
+	st := newFakeStore()
+	st.accounts["a@x"] = acct("a@x", pro(0.9, 1))
+	clk := &clock{t: t0}
+	loadGate, quotaGate := newCallGate(t, 1), newCallGate(t, 0)
+	api := &checkHookAPI{
+		fakeAPI: newFakeAPI(clk),
+		onLoad: func(ctx context.Context, email string) (model.CodeAssist, error) {
+			loadGate.hit()
+			return model.CodeAssist{Project: project, PaidTier: "Google AI Pro"}, nil
+		},
+		onQuota: func(ctx context.Context, email, _ string) (model.Quota, error) {
+			if quotaGate.hit() == 1 {
+				return *pro(0.80, 1), nil
+			}
+			return *pro(0.05, 1), nil
+		},
+	}
+	p := newHookPool(t, st, api, clk)
+	ctx := context.Background()
+
+	recheckDone := make(chan error, 1)
+	go func() { recheckDone <- p.Recheck(ctx, "a@x") }()
+	waitGate(t, loadGate.entered, recheckDone)
+	if err := p.RefreshQuota(ctx, "a@x"); err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "刷新先写入", st.account(t, "a@x").Quota.Groups[0].Buckets[0].Remaining, 0.80)
+
+	loadGate.unblock()
+	if err := waitDone(t, recheckDone); err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "复查更晚发出的额度查询生效", st.account(t, "a@x").Quota.Groups[0].Buckets[0].Remaining, 0.05)
+}

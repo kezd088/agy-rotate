@@ -99,6 +99,11 @@ func (p *Pool) runCheck(ctx context.Context, email string, mode checkMode) error
 			return err
 		}
 	}
+	// 先后按发出额度查询的时刻算：取令牌和 loadCodeAssist 可能很慢，期间别的检查已经查过一次
+	p.mu.Lock()
+	p.checkSeq++
+	seq = p.checkSeq
+	p.mu.Unlock()
 	q, err := p.api.QuotaSummary(ctx, tok, project)
 	if err != nil {
 		return p.checkFailed(email, err, ver, seq)
@@ -106,7 +111,7 @@ func (p *Pool) runCheck(ctx context.Context, email string, mode checkMode) error
 	// Quota 只整体替换、不原地修改，State 和 Store 快照可以安全共享指针
 	p.setStatus(email, model.StatusActive, "", func(a *model.Account) {
 		a.ValidationURL = ""
-		// 不同方式的检查可以并发，先发起的可能后返回，不能用旧额度盖掉新额度
+		// 不同方式的检查可以并发，先发出的查询可能后返回，不能用旧额度盖掉新额度
 		if seq > p.quotaSeq[email] {
 			a.Quota, p.quotaSeq[email] = &q, seq
 		}
