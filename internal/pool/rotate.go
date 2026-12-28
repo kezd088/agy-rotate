@@ -233,7 +233,7 @@ func (p *Pool) refreshToken(ctx context.Context, email string) (string, error) {
 	if err != nil {
 		err = fmt.Errorf("刷新 %s 的令牌失败：%w", email, err)
 		if st, ok := model.StatusForError(err); ok {
-			p.setStatus(email, st, err.Error(), nil, anyVer)
+			p.setStatus(email, st, model.PublicMessage(err), nil, anyVer, "err", err)
 		}
 		return "", err
 	}
