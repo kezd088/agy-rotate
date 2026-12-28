@@ -228,7 +228,7 @@ func cmdClientStatus(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.Server+"/gateway/v1/health", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.Server+"/gateway/v1/heartbeat", nil)
 	if err != nil {
 		return err
 	}
@@ -238,11 +238,25 @@ func cmdClientStatus(ctx context.Context) error {
 		return err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body := strings.TrimSpace(string(raw))
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("中心网关不可用：HTTP %d %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return fmt.Errorf("检查机器状态失败：HTTP %d %s", resp.StatusCode, body)
 	}
-	fmt.Printf("中心：%s\n机器：%s\n状态：%s\n", cfg.Server, cfg.MachineID, strings.TrimSpace(string(raw)))
+	var out struct {
+		OK        bool   `json:"ok"`
+		MachineID string `json:"machine_id"`
+	}
+	if err != nil {
+		return fmt.Errorf("读取心跳响应：%w", err)
+	}
+	if json.Unmarshal(raw, &out) != nil || !out.OK || out.MachineID == "" {
+		return errors.New("中心网关心跳响应无效")
+	}
+	if out.MachineID != cfg.MachineID {
+		return errors.New("中心网关返回的机器 ID 与本地配置不一致")
+	}
+	fmt.Printf("中心：%s\n机器：%s\n状态：%s\n", cfg.Server, cfg.MachineID, body)
 	return nil
 }
 

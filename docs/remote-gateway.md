@@ -35,7 +35,7 @@ printf '%s' '<bootstrap-token>' | agy-rotate client install \
 
 ### `GET /gateway/v1/health`
 
-返回网关存活状态。客户端 `client status` 使用此接口。
+返回网关存活状态，不校验机器 token。
 
 ### `POST /gateway/v1/register`
 
@@ -53,7 +53,9 @@ printf '%s' '<bootstrap-token>' | agy-rotate client install \
 
 ### `POST /gateway/v1/heartbeat`
 
-使用 `Authorization: Bearer agy_machine_<token>`，更新机器的最后访问时间和客户端版本。
+使用 `Authorization: Bearer agy_machine_<token>` 验证机器，更新最后访问时间和 IP。请求带有客户端版本时一并更新。
+
+`client status` 发送一次心跳，确认返回的 `ok` 为真且 `machine_id` 与本地配置一致。
 
 ### `POST /gateway/v1/forward`
 

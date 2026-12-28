@@ -16,7 +16,12 @@ import (
 
 // 保存在客户端配置里的代理要真的用上，没配置时保持直连。
 func TestClientStatusUpstreamProxy(t *testing.T) {
-	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, `{"ok":true}`) }))
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/gateway/v1/heartbeat" || r.Header.Get("Authorization") != "Bearer token" {
+			t.Errorf("未使用机器 token 发送心跳：%s %s", r.Method, r.URL.Path)
+		}
+		io.WriteString(w, `{"ok":true,"machine_id":"m1"}`)
+	}))
 	t.Cleanup(gateway.Close)
 	var tunnels atomic.Int32
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
