@@ -83,6 +83,15 @@ func (s *fakeStore) UpsertAccount(_ context.Context, a model.Account) error {
 	return nil
 }
 
+func (s *fakeStore) UpsertAccounts(_ context.Context, accounts []model.Account) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, a := range accounts {
+		s.accounts[a.Email] = a
+	}
+	return nil
+}
+
 func (s *fakeStore) DeleteAccount(_ context.Context, email string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -67,6 +67,25 @@ func (s *Store) GetAccount(ctx context.Context, email string) (model.Account, er
 }
 
 func (s *Store) UpsertAccount(ctx context.Context, a model.Account) error {
+	return upsertAccount(ctx, s.db, a)
+}
+
+func (s *Store) UpsertAccounts(ctx context.Context, accounts []model.Account) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		for _, a := range accounts {
+			if err := upsertAccount(ctx, tx, a); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+type executor interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func upsertAccount(ctx context.Context, db executor, a model.Account) error {
 	var quota any
 	if a.Quota != nil {
 		b, err := json.Marshal(a.Quota)
@@ -75,7 +94,7 @@ func (s *Store) UpsertAccount(ctx context.Context, a model.Account) error {
 		}
 		quota = string(b)
 	}
-	_, err := s.db.ExecContext(ctx, `REPLACE INTO accounts (`+accountCols+`)
+	_, err := db.ExecContext(ctx, `REPLACE INTO accounts (`+accountCols+`)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.Email, a.RefreshToken, a.AccessToken, nanos(a.AccessExpiry), a.Project, a.TierID, a.TierName,
 		a.PaidTier, a.Status, a.StatusDetail, a.ValidationURL, a.Enabled, a.Note, quota,

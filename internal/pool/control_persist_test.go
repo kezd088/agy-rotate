@@ -2,6 +2,7 @@ package pool
 
 import (
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -114,4 +115,44 @@ func TestPickWriteFailureThenManualSwitch(t *testing.T) {
 	s, err = d.pool().State(ctx)
 	d.must(err)
 	eq(t, "手动切换后重载", s.Current[gem], "a")
+}
+
+func TestImportWriteFailure(t *testing.T) {
+	ctx := t.Context()
+	d := newControlDB(t, "old")
+	p := d.pool()
+	items := []model.ImportItem{
+		{Email: "old", Note: "新备注", RefreshToken: rtPrefix + "old#new"},
+		{Email: "z", RefreshToken: rtPrefix + "z"},
+		{Email: "y", RefreshToken: rtPrefix + "y"},
+		{Email: "a", RefreshToken: rtPrefix + "a"},
+	}
+	restore := d.reject("INSERT ON accounts WHEN NEW.email='y'")
+	res, err := p.Import(ctx, items)
+	if err == nil {
+		t.Fatal("导入写入失败应报错")
+	}
+	p.tasks.Wait()
+	for _, pool := range []*Pool{p, d.pool()} {
+		s, err := pool.State(ctx)
+		d.must(err)
+		eqSlice(t, "失败后只保留原账号", names(s.Accounts), []string{"old"})
+		eq(t, "不改旧备注", s.Accounts[0].Note, "")
+		eq(t, "不更新旧授权", pool.accounts["old"].RefreshToken == rtPrefix+"old", true)
+		eq(t, "无导入事件", len(s.Events), 0)
+		if _, err := pool.Pick(ctx, gem, []string{"old"}); !errors.Is(err, model.ErrNoAccount) {
+			t.Fatalf("未提交账号不应承接请求: %v", err)
+		}
+	}
+	eq(t, "失败不计入导入数", res.Added+res.Updated, 0)
+	eq(t, "不触发后台复查", d.api.quotaCount("z"), 0)
+	restore()
+	res, err = p.Import(ctx, items)
+	d.must(err)
+	p.tasks.Wait()
+	eq(t, "重试新增", res.Added, 3)
+	eq(t, "重试更新", res.Updated, 1)
+	s, err := d.pool().State(ctx)
+	d.must(err)
+	eq(t, "重载后账号数", len(s.Accounts), 4)
 }

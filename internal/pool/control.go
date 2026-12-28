@@ -114,7 +114,7 @@ func (p *Pool) AddAccount(ctx context.Context, tok model.OAuthToken, note string
 	if err := p.checkPaid(ctx, &item); err != nil {
 		return model.AccountView{}, err
 	}
-	emails, res, err := p.upsert([]model.ImportItem{item})
+	emails, res, err := p.upsert(ctx, []model.ImportItem{item})
 	if err != nil {
 		return model.AccountView{}, err
 	}
@@ -145,7 +145,7 @@ func (p *Pool) AddAccount(ctx context.Context, tok model.OAuthToken, note string
 // 其余条目写入后立即返回，复查在后台串行进行，不会恢复 tos_suspended 的号。
 func (p *Pool) Import(ctx context.Context, items []model.ImportItem) (model.ImportResult, error) {
 	kept, skipped := p.filterPaid(ctx, slices.Clone(items))
-	emails, res, err := p.upsert(kept)
+	emails, res, err := p.upsert(ctx, kept)
 	res.Skipped = skipped
 	if err != nil || len(emails) == 0 && len(skipped) == 0 {
 		return res, err
@@ -255,59 +255,87 @@ func (p *Pool) checkPaid(ctx context.Context, it *model.ImportItem) error {
 	return nil
 }
 
-// upsert 规范化、校验并合并一批条目，写穿 Store，按输入顺序返回去重后的邮箱。
-// 邮箱转小写；新账号默认启用、状态 active；已有账号的 refresh_token、access token、备注为空时保留旧值。
-// 任何一条不合法（邮箱为空、新账号缺 refresh_token）时整批不生效。
-func (p *Pool) upsert(items []model.ImportItem) ([]string, model.ImportResult, error) {
-	var res model.ImportResult
-	var emails []string
+// upsert 规范化、校验并合并一批条目，按输入顺序返回去重后的邮箱。
+// 与删除串行。校验或事务失败时不发布任何条目，也不计入新增、更新数。
+func (p *Pool) upsert(ctx context.Context, items []model.ImportItem) ([]string, model.ImportResult, error) {
+	if len(items) == 0 {
+		return nil, model.ImportResult{}, nil
+	}
+	p.persistMu.Lock()
+	defer p.persistMu.Unlock()
 	now := p.now()
 	p.mu.Lock()
-	seen := map[string]bool{}
+	emails, batch, res, err := p.prepareImport(items, now)
+	p.mu.Unlock()
+	if err != nil {
+		return nil, model.ImportResult{}, err
+	}
+	if err := p.st.UpsertAccounts(ctx, batch); err != nil {
+		return nil, model.ImportResult{}, err
+	}
+
+	// 保存期间可能有检查或请求回报修改了旧账号。保留实例和并发更新，只合并导入字段。
+	p.mu.Lock()
+	for _, it := range items {
+		if a := p.accounts[it.Email]; a != nil {
+			mergeImport(a, it, now)
+		}
+	}
+	for _, a := range batch {
+		if p.accounts[a.Email] == nil {
+			p.accounts[a.Email] = &a
+		}
+	}
+	p.mu.Unlock()
+	return emails, res, nil
+}
+
+// prepareImport 在锁内以账号副本预演整批合并，同一邮箱只写一次，计数仍按输入条目计算。
+func (p *Pool) prepareImport(items []model.ImportItem, now time.Time) ([]string, []model.Account, model.ImportResult, error) {
+	var res model.ImportResult
+	var emails []string
+	var batch []model.Account
+	index := make(map[string]int)
 	for i := range items {
 		it := &items[i]
 		it.Email = strings.ToLower(strings.TrimSpace(it.Email))
-		_, exists := p.accounts[it.Email]
-		switch {
-		case it.Email == "":
-			p.mu.Unlock()
-			return nil, res, fmt.Errorf("%w: 账号邮箱为空", model.ErrInvalid)
-		case !exists && !seen[it.Email] && it.RefreshToken == "":
-			p.mu.Unlock()
-			return nil, res, fmt.Errorf("%w: 新账号 %s 缺少 refresh_token", model.ErrInvalid, it.Email)
+		if it.Email == "" {
+			return nil, nil, res, fmt.Errorf("%w: 账号邮箱为空", model.ErrInvalid)
 		}
-		if !seen[it.Email] {
-			seen[it.Email] = true
+		j, seen := index[it.Email]
+		if !seen {
+			j = len(batch)
+			index[it.Email] = j
 			emails = append(emails, it.Email)
+			if a := p.accounts[it.Email]; a != nil {
+				batch = append(batch, *a)
+			} else {
+				if it.RefreshToken == "" {
+					return nil, nil, res, fmt.Errorf("%w: 新账号 %s 缺少 refresh_token", model.ErrInvalid, it.Email)
+				}
+				batch = append(batch, model.Account{Email: it.Email, Enabled: true, Status: model.StatusActive, CreatedAt: now})
+				res.Added++
+			}
 		}
+		mergeImport(&batch[j], *it, now)
 	}
-	for _, it := range items {
-		a, ok := p.accounts[it.Email]
-		if ok {
-			res.Updated++
-		} else {
-			res.Added++
-			a = &model.Account{Email: it.Email, Enabled: true, Status: model.StatusActive, CreatedAt: now}
-			p.accounts[it.Email] = a
-		}
-		if it.RefreshToken != "" {
-			a.RefreshToken = it.RefreshToken
-		}
-		if it.AccessToken != "" {
-			a.AccessToken, a.AccessExpiry = it.AccessToken, it.AccessExpiry
-		}
-		if it.Note != "" {
-			a.Note = it.Note
-		}
+	res.Updated = len(items) - res.Added
+	return emails, batch, res, nil
+}
+
+func mergeImport(a *model.Account, it model.ImportItem, now time.Time) {
+	if it.RefreshToken != "" {
+		a.RefreshToken = it.RefreshToken
+	}
+	if it.AccessToken != "" {
+		a.AccessToken, a.AccessExpiry = it.AccessToken, it.AccessExpiry
+	}
+	if it.Note != "" {
+		a.Note = it.Note
+	}
+	if now.After(a.UpdatedAt) {
 		a.UpdatedAt = now
 	}
-	p.mu.Unlock()
-	for _, e := range emails {
-		if err := p.saveAccount(e); err != nil {
-			return nil, res, err
-		}
-	}
-	return emails, res, nil
 }
 
 // SetCurrent 把账号设为各分组的当前账号；额度数据里明确没有的分组（免费号的 3p）跳过。
