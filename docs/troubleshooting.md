@@ -45,7 +45,7 @@ printf '%s' '<bootstrap-token>' | agy-rotate client install --server https://gat
 
 ## 远程请求 500
 
-网关返回 `machine registry unavailable` 时，查询机器或更新最近访问时间失败。请检查中心服务能否正常读写 SQLite 数据库，无需重新注册机器。
+网关返回 `machine registry unavailable` 时，查询机器或更新最近访问时间失败。具体错误见中心日志里的“读写机器记录失败”。请检查中心服务能否正常读写 SQLite 数据库，无需重新注册机器。
 
 ## 账号不可用
 

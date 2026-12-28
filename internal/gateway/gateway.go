@@ -255,11 +255,11 @@ func (g *Gateway) bootstrapToken(ctx context.Context) (string, error) {
 func (g *Gateway) heartbeat(w http.ResponseWriter, r *http.Request) {
 	m, err := g.authenticate(r)
 	if err != nil {
-		writeMachineError(w, err)
+		g.writeMachineError(w, r, err)
 		return
 	}
 	if err := g.cfg.Machines.TouchMachine(r.Context(), m.ID, remoteIP(r), r.Header.Get("X-Agy-Client-Version"), time.Now().UTC()); err != nil {
-		writeMachineError(w, err)
+		g.writeMachineError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "machine_id": m.ID})
@@ -268,7 +268,7 @@ func (g *Gateway) heartbeat(w http.ResponseWriter, r *http.Request) {
 func (g *Gateway) forward(w http.ResponseWriter, r *http.Request) {
 	m, err := g.authenticate(r)
 	if err != nil {
-		writeMachineError(w, err)
+		g.writeMachineError(w, r, err)
 		return
 	}
 	if !g.cfg.PublicEnabled {
@@ -291,7 +291,7 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := g.cfg.Machines.TouchMachine(r.Context(), m.ID, remoteIP(r), r.Header.Get("X-Agy-Client-Version"), time.Now().UTC()); err != nil {
-		writeMachineError(w, err)
+		g.writeMachineError(w, r, err)
 		return
 	}
 	// 鉴权与目标校验全部通过后再清除连接读写超时，避免外层 Web 服务的 ReadTimeout/WriteTimeout
@@ -327,7 +327,7 @@ func (g *Gateway) tunnel(w http.ResponseWriter, r *http.Request) {
 	}
 	m, err := g.authenticate(r)
 	if err != nil {
-		writeMachineError(w, err)
+		g.writeMachineError(w, r, err)
 		return
 	}
 	addr := strings.TrimSpace(r.Header.Get("X-Agy-Tunnel-Addr"))
@@ -342,7 +342,7 @@ func (g *Gateway) tunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := g.cfg.Machines.TouchMachine(r.Context(), m.ID, remoteIP(r), r.Header.Get("X-Agy-Client-Version"), time.Now().UTC()); err != nil {
-		writeMachineError(w, err)
+		g.writeMachineError(w, r, err)
 		return
 	}
 	rc := http.NewResponseController(w)
@@ -455,10 +455,14 @@ func (g *Gateway) authenticate(r *http.Request) (model.Machine, error) {
 }
 
 // 存储故障不能报成 401，否则客户端会误以为需要重新注册。
-func writeMachineError(w http.ResponseWriter, err error) {
+func (g *Gateway) writeMachineError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, model.ErrNotFound) {
 		writeError(w, http.StatusUnauthorized, "invalid machine token")
 		return
+	}
+	// 客户端自己断开时查询也会报错，不算存储故障。
+	if r.Context().Err() == nil {
+		g.log.Warn("gateway: 读写机器记录失败", "path", r.URL.Path, "err", err)
 	}
 	writeError(w, http.StatusInternalServerError, "machine registry unavailable")
 }

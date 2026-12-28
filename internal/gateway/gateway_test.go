@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -111,7 +112,9 @@ func TestGatewayMachineErrors(t *testing.T) {
 		machines := &fakeMachines{byHash: map[string]model.Machine{}, lookupErr: tc.lookup, touchErr: tc.touch}
 		token := machinePrefix + "test-token"
 		machines.byHash[MachineTokenHash(token)] = model.Machine{ID: "m1", Enabled: !tc.disabled}
+		var logs strings.Builder
 		g, err := New(Config{Rotator: fakeRotator{}, Machines: machines, PublicEnabled: true,
+			Log: slog.New(slog.NewTextHandler(&logs, nil)),
 			Dial: func(context.Context, string, string) (net.Conn, error) {
 				t.Error("机器检查失败后不应连接上游")
 				return nil, unavailable
@@ -132,6 +135,14 @@ func TestGatewayMachineErrors(t *testing.T) {
 			if rr.Code != tc.want || strings.Contains(rr.Body.String(), unavailable.Error()) {
 				t.Errorf("%s lookup=%v touch=%v: status=%d body=%s，期望 %d", path, tc.lookup, tc.touch, rr.Code, rr.Body, tc.want)
 			}
+		}
+		// 响应里没有具体原因，存储故障要能在日志里查到；机器无效不算故障。
+		wantLogs := 0
+		if tc.want == http.StatusInternalServerError {
+			wantLogs = 3
+		}
+		if n := strings.Count(logs.String(), unavailable.Error()); n != wantLogs {
+			t.Errorf("lookup=%v touch=%v: 记录了 %d 条故障日志，期望 %d", tc.lookup, tc.touch, n, wantLogs)
 		}
 		if (tc.lookup != nil || tc.disabled) && machines.touched != 0 {
 			t.Error("查询失败或机器已禁用时不应更新机器")
