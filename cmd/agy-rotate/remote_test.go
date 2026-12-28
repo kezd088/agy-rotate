@@ -19,7 +19,7 @@ func TestClientStatusRequiresHeartbeat(t *testing.T) {
 		body    string
 		wantErr string
 	}{
-		{http.StatusUnauthorized, `{"error":"invalid machine token"}`, "401"},
+		{http.StatusUnauthorized, `{"error":"invalid machine token"}`, `401 {"error":"invalid machine token"}`},
 		{http.StatusNotFound, "not found", "404"},
 		{http.StatusInternalServerError, "storage failure", "500"},
 		{http.StatusOK, "<html>login</html>", "心跳"},
@@ -42,6 +42,33 @@ func TestClientStatusRequiresHeartbeat(t *testing.T) {
 		if err := cmdClientStatus(t.Context()); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 			t.Errorf("HTTP %d %s: 期望错误包含 %q，得到 %v", tc.status, tc.body, tc.wantErr, err)
 		}
+	}
+}
+
+// 已有脚本靠状态行里的 "ok":true 判断成功，输出要保留响应 JSON。
+func TestClientStatusPrintsResponse(t *testing.T) {
+	const body = `{"ok":true,"machine_id":"m1"}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, body+"\n") }))
+	t.Cleanup(srv.Close)
+	t.Setenv("AGY_ROTATE_CLIENT_DIR", t.TempDir())
+	if err := client.Save(client.Config{Server: srv.URL, MachineID: "m1"}, "token"); err != nil {
+		t.Fatal(err)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	stdout := os.Stdout
+	os.Stdout = w
+	err = cmdClientStatus(t.Context())
+	os.Stdout = stdout
+	w.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := io.ReadAll(r); !strings.HasSuffix(string(out), "状态："+body+"\n") {
+		t.Errorf("输出里没有响应 JSON：%s", out)
 	}
 }
 

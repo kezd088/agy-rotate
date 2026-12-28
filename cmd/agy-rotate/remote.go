@@ -238,14 +238,15 @@ func cmdClientStatus(ctx context.Context) error {
 		return err
 	}
 	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body := strings.TrimSpace(string(raw))
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("检查机器状态失败：HTTP %d", resp.StatusCode)
+		return fmt.Errorf("检查机器状态失败：HTTP %d %s", resp.StatusCode, body)
 	}
 	var out struct {
 		OK        bool   `json:"ok"`
 		MachineID string `json:"machine_id"`
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return fmt.Errorf("读取心跳响应：%w", err)
 	}
@@ -255,7 +256,7 @@ func cmdClientStatus(ctx context.Context) error {
 	if out.MachineID != cfg.MachineID {
 		return errors.New("中心网关返回的机器 ID 与本地配置不一致")
 	}
-	fmt.Printf("中心：%s\n机器：%s\n状态：机器验证通过\n", cfg.Server, cfg.MachineID)
+	fmt.Printf("中心：%s\n机器：%s\n状态：%s\n", cfg.Server, cfg.MachineID, body)
 	return nil
 }
 
