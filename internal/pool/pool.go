@@ -267,20 +267,8 @@ func (p *Pool) saveSetting(key string, read func() string) error {
 	return nil
 }
 
-// commitCurrent 在事务提交后一次性发布各组的新选择。手动和自动切换都持有 persistMu 调用。
-func (p *Pool) commitCurrent(ctx context.Context, groups []model.Group, email string) error {
-	if len(groups) == 0 {
-		return nil
-	}
-	if err := p.st.SetCurrent(ctx, groups, email); err != nil {
-		return err
-	}
-	p.mu.Lock()
-	for _, g := range groups {
-		p.current[g] = email
-	}
-	p.mu.Unlock()
-	return nil
+func (p *Pool) saveCurrent(g model.Group) error {
+	return p.saveSetting(g.CurrentKey(), func() string { return p.current[g] })
 }
 
 // addEvent 写一条看板事件，同时记日志；attrs 只附在日志里，不写入看板事件。

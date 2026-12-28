@@ -107,14 +107,14 @@ func (p *Pool) view(a *model.Account, counts map[string]model.RequestCount, now 
 // 账号必须有付费订阅：试用版、免费号返回 ErrNotPaid，订阅查不到时返回错误，都不写入账号池。
 // Recheck 失败不算添加失败，结果体现在返回的状态里。
 func (p *Pool) AddAccount(ctx context.Context, tok model.OAuthToken, note string) (model.AccountView, error) {
-	item := importItem{ImportItem: model.ImportItem{
+	item := model.ImportItem{
 		Email: tok.Email, RefreshToken: tok.RefreshToken,
 		AccessToken: tok.AccessToken, AccessExpiry: tok.Expiry, Note: note,
-	}}
+	}
 	if err := p.checkPaid(ctx, &item); err != nil {
 		return model.AccountView{}, err
 	}
-	emails, res, err := p.upsert(ctx, []importItem{item})
+	emails, res, err := p.upsert(ctx, []model.ImportItem{item})
 	if err != nil {
 		return model.AccountView{}, err
 	}
@@ -144,7 +144,7 @@ func (p *Pool) AddAccount(ctx context.Context, tok model.OAuthToken, note string
 // Import 批量新增或更新账号。先按邮箱并发检查订阅，非付费 Pro 和检查失败的账号不导入，原因放在 Skipped 里；
 // 其余条目写入后立即返回，复查在后台串行进行，不会恢复 tos_suspended 的号。
 func (p *Pool) Import(ctx context.Context, items []model.ImportItem) (model.ImportResult, error) {
-	kept, skipped := p.filterPaid(ctx, items)
+	kept, skipped := p.filterPaid(ctx, slices.Clone(items))
 	emails, res, err := p.upsert(ctx, kept)
 	res.Skipped = skipped
 	if err != nil || len(emails) == 0 && len(skipped) == 0 {
@@ -168,13 +168,9 @@ const importCheckParallel = 6
 
 // filterPaid 按邮箱并发检查订阅，去掉非付费 Pro 和检查失败的账号，返回保留的条目和跳过原因。
 // 同一邮箱只查一次，用它第一条带令牌的条目；查到的新令牌写回那一条。
-func (p *Pool) filterPaid(ctx context.Context, input []model.ImportItem) ([]importItem, []model.ImportSkip) {
-	items := make([]importItem, len(input))
-	for i, it := range input {
-		items[i].ImportItem = it
-	}
+func (p *Pool) filterPaid(ctx context.Context, items []model.ImportItem) ([]model.ImportItem, []model.ImportSkip) {
 	norm := func(e string) string { return strings.ToLower(strings.TrimSpace(e)) }
-	hasToken := func(it importItem) bool { return it.RefreshToken != "" || it.AccessToken != "" }
+	hasToken := func(it model.ImportItem) bool { return it.RefreshToken != "" || it.AccessToken != "" }
 	first := map[string]int{}
 	var order []string
 	for i, it := range items {
@@ -207,7 +203,7 @@ func (p *Pool) filterPaid(ctx context.Context, input []model.ImportItem) ([]impo
 			skipped = append(skipped, model.ImportSkip{Email: e, Reason: model.PublicMessage(errs[k])})
 		}
 	}
-	kept := make([]importItem, 0, len(items))
+	kept := make([]model.ImportItem, 0, len(items))
 	for _, it := range items {
 		if !bad[norm(it.Email)] {
 			kept = append(kept, it)
@@ -216,59 +212,37 @@ func (p *Pool) filterPaid(ctx context.Context, input []model.ImportItem) ([]impo
 	return kept, skipped
 }
 
-// importItem 持有待提交的导入字段。用池内授权检查订阅时记录来源，避免在检查期间
-// 账号被删除或重新授权后，把原实例的授权写到新实例上。
-type importItem struct {
-	model.ImportItem
-	source             *model.Account
-	sourceRT, sourceAT string
-}
-
-func (it importItem) matches(a *model.Account) bool {
-	return it.source == nil || a == it.source && a.RefreshToken == it.sourceRT && a.AccessToken == it.sourceAT
-}
-
-// checkPaid 确认条目对应的账号有付费订阅，试用版、免费号返回 ErrNotPaid。
-// 换到的新令牌暂存在条目里，不能在整批提交前调用 Token 单独写回账号。
-func (p *Pool) checkPaid(ctx context.Context, it *importItem) error {
+// checkPaid 确认条目对应的账号有付费订阅，试用版、免费号返回 ErrNotPaid。换到的新令牌写回条目。
+// 条目没有邮箱、或新账号没有任何令牌时返回 nil，交给 upsert 按原规则报错。
+func (p *Pool) checkPaid(ctx context.Context, it *model.ImportItem) error {
 	email := strings.ToLower(strings.TrimSpace(it.Email))
 	if email == "" {
 		return nil
 	}
-	now := p.now()
-	at, expiry, rt := it.AccessToken, it.AccessExpiry, it.RefreshToken
-	if rt == "" && (at == "" || expiry.Sub(now) <= tokenMinTTL) {
-		p.mu.Lock()
-		a := p.accounts[email]
-		if a != nil {
-			at, expiry, rt = a.AccessToken, a.AccessExpiry, a.RefreshToken
-			it.source, it.sourceRT, it.sourceAT = a, rt, at
-			it.AccessToken = ""
-		}
-		p.mu.Unlock()
-		if a == nil {
-			return nil // 新账号缺少授权，交给 upsert 按原规则报错
-		}
-	}
-	if at == "" || expiry.Sub(now) <= tokenMinTTL {
-		if rt == "" {
-			return fmt.Errorf("%s 没有 refresh_token，需要重新授权", email)
-		}
-		tok, err := p.api.Refresh(ctx, rt)
+	var at string
+	switch {
+	case it.AccessToken != "" && it.AccessExpiry.Sub(p.now()) > tokenMinTTL:
+		at = it.AccessToken
+	case it.RefreshToken != "":
+		tok, err := p.api.Refresh(ctx, it.RefreshToken)
 		if err != nil {
-			err = fmt.Errorf("刷新令牌失败：%w", err)
-			if st, denied := model.StatusForError(err); denied && it.source != nil {
-				// 只有上游拒绝池内已有授权时才需停用，导入文件里的无效授权不能影响原账号。
-				if saveErr := p.rejectImportSource(*it, st, model.PublicMessage(err)); saveErr != nil {
-					return errors.Join(err, saveErr)
-				}
-			}
-			return err
+			return fmt.Errorf("刷新令牌失败：%w", err)
 		}
 		at = tok.AccessToken
 		it.AccessToken, it.AccessExpiry = tok.AccessToken, tok.Expiry
 		if tok.RefreshToken != "" {
 			it.RefreshToken = tok.RefreshToken
+		}
+	default:
+		p.mu.Lock()
+		_, exists := p.accounts[email]
+		p.mu.Unlock()
+		if !exists {
+			return nil
+		}
+		var err error
+		if at, err = p.Token(ctx, email, false); err != nil {
+			return fmt.Errorf("获取令牌失败：%w", err)
 		}
 	}
 	ca, err := p.api.LoadCodeAssist(ctx, at)
@@ -281,36 +255,10 @@ func (p *Pool) checkPaid(ctx context.Context, it *importItem) error {
 	return nil
 }
 
-// rejectImportSource 与普通令牌刷新一样立即停用已被上游拒绝的账号。
-// 必须在同一临界区确认实例和授权仍匹配，避免停用预检期间重建或重新授权的账号。
-func (p *Pool) rejectImportSource(it importItem, st model.Status, detail string) error {
-	p.persistMu.Lock()
-	defer p.persistMu.Unlock()
-	p.mu.Lock()
-	email := it.source.Email
-	a := p.accounts[email]
-	if !it.matches(a) {
-		p.mu.Unlock()
-		return nil
-	}
-	changed := a.Status != st
-	a.Status, a.StatusDetail, a.UpdatedAt = st, detail, p.now()
-	p.statusVer[email]++
-	delete(p.failures, email)
-	snap := *a
-	p.mu.Unlock()
-	if err := p.st.UpsertAccount(context.Background(), snap); err != nil {
-		return fmt.Errorf("保存账号状态失败：%w", err)
-	}
-	if changed {
-		p.addEvent(model.EventStatus, email, "", fmt.Sprintf("%s 状态变为「%s」：%s", email, statusText(st), detail))
-	}
-	return nil
-}
-
 // upsert 规范化、校验并合并一批条目，按输入顺序返回去重后的邮箱。
-// 与删除串行。校验或事务失败时不发布任何条目，也不计入新增、更新数。
-func (p *Pool) upsert(ctx context.Context, items []importItem) ([]string, model.ImportResult, error) {
+// 邮箱转小写；新账号默认启用、状态 active；已有账号的 refresh_token、access token、备注为空时保留旧值。
+// 整批在一个事务里写入，成功后才放进账号池；任何一条不合法或写入失败时整批不生效。
+func (p *Pool) upsert(ctx context.Context, items []model.ImportItem) ([]string, model.ImportResult, error) {
 	if len(items) == 0 {
 		return nil, model.ImportResult{}, nil
 	}
@@ -326,58 +274,47 @@ func (p *Pool) upsert(ctx context.Context, items []importItem) ([]string, model.
 	if err := p.st.UpsertAccounts(ctx, batch); err != nil {
 		return nil, model.ImportResult{}, err
 	}
-
-	// 保存期间可能有检查或请求回报修改了旧账号。保留实例和并发更新，只合并导入字段。
 	p.mu.Lock()
-	for _, it := range items {
-		if a := p.accounts[it.Email]; a != nil {
-			if !it.matches(a) {
-				// 保存期间已有新的刷新结果，后续 saveAccount 会写入最新快照。
-				it.RefreshToken, it.AccessToken = "", ""
-			}
-			mergeImport(a, it.ImportItem, now)
-		}
-	}
+	defer p.mu.Unlock()
 	for _, a := range batch {
 		if p.accounts[a.Email] == nil {
 			p.accounts[a.Email] = &a
 		}
 	}
-	p.mu.Unlock()
+	// 写库期间检查和请求回报可能改过已有账号，所以在原对象上只合并导入的字段，不用副本整体替换
+	for _, it := range items {
+		mergeImport(p.accounts[it.Email], it, now)
+	}
 	return emails, res, nil
 }
 
-// prepareImport 在锁内以账号副本预演整批合并，同一邮箱只写一次，计数仍按输入条目计算。
-func (p *Pool) prepareImport(items []importItem, now time.Time) ([]string, []model.Account, model.ImportResult, error) {
+// prepareImport 校验条目，在账号副本上合并出要写入的整批账号，不改动账号池。调用方持有 p.mu。
+func (p *Pool) prepareImport(items []model.ImportItem, now time.Time) ([]string, []model.Account, model.ImportResult, error) {
 	var res model.ImportResult
 	var emails []string
 	var batch []model.Account
-	index := make(map[string]int)
+	index := map[string]int{}
 	for i := range items {
 		it := &items[i]
 		it.Email = strings.ToLower(strings.TrimSpace(it.Email))
 		if it.Email == "" {
 			return nil, nil, res, fmt.Errorf("%w: 账号邮箱为空", model.ErrInvalid)
 		}
-		if !it.matches(p.accounts[it.Email]) {
-			return nil, nil, res, fmt.Errorf("%w: %s 的授权已变更，请重试导入", model.ErrConflict, it.Email)
-		}
 		j, seen := index[it.Email]
 		if !seen {
-			j = len(batch)
-			index[it.Email] = j
-			emails = append(emails, it.Email)
-			if a := p.accounts[it.Email]; a != nil {
-				batch = append(batch, *a)
+			a := model.Account{Email: it.Email, Enabled: true, Status: model.StatusActive, CreatedAt: now}
+			if old := p.accounts[it.Email]; old != nil {
+				a = *old
+			} else if it.RefreshToken == "" {
+				return nil, nil, res, fmt.Errorf("%w: 新账号 %s 缺少 refresh_token", model.ErrInvalid, it.Email)
 			} else {
-				if it.RefreshToken == "" {
-					return nil, nil, res, fmt.Errorf("%w: 新账号 %s 缺少 refresh_token", model.ErrInvalid, it.Email)
-				}
-				batch = append(batch, model.Account{Email: it.Email, Enabled: true, Status: model.StatusActive, CreatedAt: now})
 				res.Added++
 			}
+			j = len(batch)
+			index[it.Email] = j
+			emails, batch = append(emails, it.Email), append(batch, a)
 		}
-		mergeImport(&batch[j], it.ImportItem, now)
+		mergeImport(&batch[j], *it, now)
 	}
 	res.Updated = len(items) - res.Added
 	return emails, batch, res, nil
@@ -393,12 +330,11 @@ func mergeImport(a *model.Account, it model.ImportItem, now time.Time) {
 	if it.Note != "" {
 		a.Note = it.Note
 	}
-	if now.After(a.UpdatedAt) {
-		a.UpdatedAt = now
-	}
+	a.UpdatedAt = now
 }
 
 // SetCurrent 把账号设为各分组的当前账号；额度数据里明确没有的分组（免费号的 3p）跳过。
+// 各分组在一个事务里写入，成功后才生效。
 func (p *Pool) SetCurrent(ctx context.Context, email string) error {
 	p.persistMu.Lock()
 	defer p.persistMu.Unlock()
@@ -422,9 +358,17 @@ func (p *Pool) SetCurrent(ctx context.Context, email string) error {
 		groups, details = append(groups, g), append(details, d)
 	}
 	p.mu.Unlock()
-	if err := p.commitCurrent(ctx, groups, email); err != nil {
+	if len(groups) == 0 {
+		return nil
+	}
+	if err := p.st.SetCurrent(ctx, groups, email); err != nil {
 		return err
 	}
+	p.mu.Lock()
+	for _, g := range groups {
+		p.current[g] = email
+	}
+	p.mu.Unlock()
 	for i, g := range groups {
 		p.addEvent(model.EventSwitch, email, g, details[i])
 	}
@@ -451,8 +395,9 @@ func (p *Pool) SetEnabled(ctx context.Context, email string, enabled bool) error
 }
 
 // RemoveAccount 删除账号及其冷却；它是某分组的当前账号时清掉该分组的 current。
+// 先删库再改内存：删库失败时账号原样保留，可以直接重试。
 func (p *Pool) RemoveAccount(ctx context.Context, email string) error {
-	// 与导入、切换和账号快照写入串行。事务失败时保留原账号和全部关联状态。
+	// 全程持有 persistMu，避免并发的 saveAccount 把账号写回去
 	p.persistMu.Lock()
 	defer p.persistMu.Unlock()
 	p.mu.Lock()
@@ -461,33 +406,29 @@ func (p *Pool) RemoveAccount(ctx context.Context, email string) error {
 	if !ok {
 		return notFound(email)
 	}
-	err := p.st.DeleteAccount(ctx, email)
-	if err == nil {
-		var cleared []model.Group
-		p.mu.Lock()
-		delete(p.accounts, email)
-		delete(p.failures, email)
-		delete(p.statusVer, email)
-		delete(p.queued, email)
-		for k := range p.cooldowns {
-			if k.email == email {
-				delete(p.cooldowns, k)
-			}
+	if err := p.st.DeleteAccount(ctx, email); err != nil && !errors.Is(err, model.ErrNotFound) {
+		return err
+	}
+	detail := "删除账号 " + email
+	p.mu.Lock()
+	delete(p.accounts, email)
+	delete(p.failures, email)
+	delete(p.statusVer, email)
+	delete(p.queued, email)
+	for k := range p.cooldowns {
+		if k.email == email {
+			delete(p.cooldowns, k)
 		}
-		for _, g := range model.Groups {
-			if p.current[g] == email {
-				delete(p.current, g)
-				cleared = append(cleared, g)
-			}
-		}
-		p.mu.Unlock()
-		detail := "删除账号 " + email
-		for _, g := range cleared {
+	}
+	for _, g := range model.Groups {
+		if p.current[g] == email {
+			delete(p.current, g)
 			detail += "，" + g.Label() + "暂无当前账号"
 		}
-		p.addEvent(model.EventAccount, email, "", detail)
 	}
-	return err
+	p.mu.Unlock()
+	p.addEvent(model.EventAccount, email, "", detail)
+	return nil
 }
 
 // SetThreshold 设置换号阈值，范围 [0, 0.9]。

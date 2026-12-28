@@ -34,14 +34,15 @@ func (p *Pool) Pick(ctx context.Context, group model.Group, exclude []string) (m
 			email, detail = p.choose(group, skip, tempErr == nil, now)
 		}
 		p.mu.Unlock()
-		if detail != "" {
-			email = p.switchCurrent(group, skip)
-		}
 		if email == "" {
 			if tempErr != nil {
 				return model.Lease{}, fmt.Errorf("所有候选账号取令牌都失败：%w", tempErr)
 			}
 			return model.Lease{}, model.ErrNoAccount
+		}
+		if detail != "" {
+			p.saveCurrent(group)
+			p.addEvent(model.EventSwitch, email, group, detail)
 		}
 		tok, err := p.Token(ctx, email, false)
 		if err := ctx.Err(); err != nil {
@@ -131,26 +132,9 @@ func (p *Pool) chooseAny(skip map[string]bool) string {
 	return best
 }
 
-// switchCurrent 仅在需要自动切换时等待 persistMu。等待期间可能发生手动切换或删除，须重新选号。
-// 写入失败时本次请求仍可使用候选账号，保留上一次已提交的 current。
-func (p *Pool) switchCurrent(g model.Group, skip map[string]bool) string {
-	p.persistMu.Lock()
-	defer p.persistMu.Unlock()
-	p.mu.Lock()
-	email, detail := p.choose(g, skip, true, p.now())
-	p.mu.Unlock()
-	if detail != "" {
-		if err := p.commitCurrent(context.Background(), []model.Group{g}, email); err != nil {
-			p.log.Warn("写入当前账号失败", "group", g, "err", err)
-		} else {
-			p.addEvent(model.EventSwitch, email, g, detail)
-		}
-	}
-	return email
-}
-
-// choose 只在锁内选号，允许切换且需要更新 current 时返回切换说明。
-func (p *Pool) choose(g model.Group, skip map[string]bool, allowSwitch bool, now time.Time) (email, detail string) {
+// choose 为分组 g 选号，调用方持有 p.mu。commit 为 true 时，选中的不是当前账号就切换 current[g]
+// 并返回切换说明；为 false 时只挑选、不改动 current。没有候选时返回空邮箱。
+func (p *Pool) choose(g model.Group, skip map[string]bool, commit bool, now time.Time) (email, detail string) {
 	cur := p.current[g]
 	curRem, why := p.eligible(cur, g, skip, now)
 	if why == "" && curRem > p.threshold {
@@ -175,9 +159,10 @@ func (p *Pool) choose(g model.Group, skip map[string]bool, allowSwitch bool, now
 	if why == "" && bestRem <= p.threshold {
 		return cur, ""
 	}
-	if !allowSwitch {
+	if !commit {
 		return best.Email, ""
 	}
+	p.current[g] = best.Email
 	to := fmt.Sprintf("%s（%s）", best.Email, remText(best, bestRem))
 	if cur == "" {
 		return best.Email, fmt.Sprintf("%s：没有当前账号，选用 %s", g.Label(), to)

@@ -5,8 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
-	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -100,25 +98,6 @@ func TestSetCurrentWriteFailure(t *testing.T) {
 			check(d.pool(), "b", 4)
 		})
 	}
-}
-
-func TestPickWriteFailureThenManualSwitch(t *testing.T) {
-	ctx := t.Context()
-	d := newControlDB(t, "a")
-	p := d.pool()
-	restore := d.reject("INSERT ON settings")
-	l, err := p.Pick(ctx, gem, nil)
-	d.must(err)
-	eq(t, "请求仍能选号", l.Email, "a")
-	s, err := p.State(ctx)
-	d.must(err)
-	eq(t, "未落盘不切换", s.Current[gem], "")
-	eq(t, "无切换事件", len(s.Events), 0)
-	restore()
-	d.must(p.SetCurrent(ctx, "a"))
-	s, err = d.pool().State(ctx)
-	d.must(err)
-	eq(t, "手动切换后重载", s.Current[gem], "a")
 }
 
 func TestImportWriteFailure(t *testing.T) {
@@ -257,69 +236,4 @@ func TestImportPublishesAfterCommit(t *testing.T) {
 	eq(t, "原实例保留", orig == p.accounts["z"], true)
 	eq(t, "提交后更新备注", orig.Note, "new")
 	eq(t, "提交后新增账号", p.accounts["a"] != nil, true)
-}
-
-func TestImportPrecheckWriteFailure(t *testing.T) {
-	ctx := t.Context()
-	d := newControlDB(t, "old")
-	d.api.clk.Advance(2 * time.Hour)
-	d.api.newRT["old"] = rtPrefix + "old#new"
-	p := d.pool()
-	items := []model.ImportItem{{Email: "old", Note: "new"}, {Email: "b", RefreshToken: rtPrefix + "b"}}
-	before := *p.accounts["old"]
-	restore := d.reject("INSERT ON accounts WHEN NEW.email='b'")
-	if _, err := p.Import(ctx, items); err == nil {
-		t.Fatal("应返回保存错误")
-	}
-	eq(t, "预检不提前更新旧账号", *p.accounts["old"] == before, true)
-	eq(t, "预检不单独落盘", reflect.DeepEqual(*d.pool().accounts["old"], before), true)
-	restore()
-	if _, err := p.Import(ctx, items); err != nil {
-		t.Fatal(err)
-	}
-	p.tasks.Wait()
-	old := d.pool().accounts["old"]
-	eq(t, "备注", old.Note, "new")
-	eq(t, "一同保存预检返回的新授权", old.RefreshToken == d.api.newRT["old"], true)
-}
-
-func TestImportRejectsReplacedSource(t *testing.T) {
-	ctx := t.Context()
-	e := newEnv(t, []model.Account{acct("a", nil)})
-	e.clk.Advance(2 * time.Hour)
-	e.api.set(func(f *fakeAPI) { f.newRT["a"] = rtPrefix + "a#rotated" })
-	kept, skipped := e.p.filterPaid(ctx, []model.ImportItem{{Email: "a", Note: "old"}})
-	eq(t, "通过预检", len(skipped), 0)
-	if err := e.p.RemoveAccount(ctx, "a"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.p.AddAccount(ctx, model.OAuthToken{Email: "a", RefreshToken: rtPrefix + "a", AccessToken: atPrefix + "a#0", Expiry: e.clk.Now().Add(time.Hour)}, "new"); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := e.p.upsert(ctx, kept); !errors.Is(err, model.ErrConflict) {
-		t.Fatalf("应拒绝旧实例的导入: %v", err)
-	}
-	eq(t, "新实例保留备注", e.st.account(t, "a").Note, "new")
-	eq(t, "新实例保留授权", e.st.account(t, "a").RefreshToken == rtPrefix+"a", true)
-}
-
-func TestImportPrecheckInvalidGrant(t *testing.T) {
-	for _, borrowed := range []bool{false, true} {
-		item := model.ImportItem{Email: "a", Note: "new"}
-		if !borrowed {
-			item.RefreshToken = rtPrefix + "a#bad"
-		}
-		d := newControlDB(t, "a")
-		d.api.clk.Advance(2 * time.Hour)
-		d.api.refreshErr["a"] = invalidGrant()
-		p := d.pool()
-		restore := d.reject("INSERT ON accounts")
-		res, err := p.Import(t.Context(), []model.ImportItem{item})
-		d.must(err)
-		restore()
-		eq(t, "跳过无效授权", len(res.Skipped), 1)
-		eq(t, "只有池内授权失效才保护性停用", p.accounts["a"].Status == model.StatusReauthRequired, borrowed)
-		eq(t, "跳过原因保留上游错误", strings.Contains(res.Skipped[0].Reason, "invalid_grant"), true)
-		eq(t, "仅更新池内状态时需要报告保存错误", strings.Contains(res.Skipped[0].Reason, "write failed"), borrowed)
-	}
 }
