@@ -47,8 +47,8 @@ func runShim(t *testing.T, proxyAddr, mode string, env []string, args ...string)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(script, ShimMarker) {
-		t.Fatal("脚本缺少标记")
+	if _, ok := ParseShim([]byte(script)); !ok {
+		t.Fatal("生成的脚本无法通过 ParseShim 校验")
 	}
 	shim := filepath.Join(dir, "agy")
 	if err := os.WriteFile(shim, []byte(script), 0o755); err != nil {
@@ -117,8 +117,41 @@ func TestShimQuotesPathsAndParsesBack(t *testing.T) {
 	if got, ok := ParseShim([]byte(out)); !ok || got != want {
 		t.Fatalf("ParseShim = %+v, %v; want %+v", got, ok, want)
 	}
-	if _, ok := ParseShim([]byte("#!/bin/sh\nREAL_AGY=/x\n")); ok {
-		t.Fatal("没有标记的脚本不应识别为本工具生成")
+	// 远程与 endpoint 包装脚本均可回读
+	remoteWant := ShimParams{
+		RealAgy:         "/usr/local/bin/agy",
+		TerminalMode:    TerminalModeEndpoint,
+		RemoteMode:      true,
+		ClientConfigDir: "/tmp/client cfg",
+		AgentBinary:     "/usr/local/bin/agy-rotate",
+	}
+	remoteOut, err := Shim(remoteWant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := ParseShim([]byte(remoteOut)); !ok || got != remoteWant {
+		t.Fatalf("ParseShim(remote) = %+v, %v; want %+v", got, ok, remoteWant)
+	}
+}
+
+func TestParseShimRejectsForeign(t *testing.T) {
+	const assigns = "REAL_AGY='/x'\nPROXY='127.0.0.1:1'\nTERMINAL_MODE='direct'\n"
+	if _, ok := ParseShim([]byte("#!/bin/sh\n# agy-rotate shim\n" + assigns)); !ok {
+		t.Fatal("最早版本的包装脚本（只有三个赋值）应能识别")
+	}
+	for name, script := range map[string]string{
+		"缺少标记":         "#!/bin/sh\n" + assigns,
+		"后续注释里提到标记":    "#!/bin/sh\n# third-party wrapper\n# mentions # agy-rotate shim\n" + assigns,
+		"字符串里包含标记":     "#!/bin/sh\necho '# agy-rotate shim'\n" + assigns,
+		"标记行带后缀":       "#!/bin/sh\n# agy-rotate shim (custom)\n" + assigns,
+		"其他解释器":        "#!/bin/bash\n# agy-rotate shim\n" + assigns,
+		"二进制文件里含有标记字节": "\x7fELF\x00# agy-rotate shim\n" + assigns,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, ok := ParseShim([]byte(script)); ok {
+				t.Fatal("不应识别为本工具生成的包装脚本")
+			}
+		})
 	}
 }
 

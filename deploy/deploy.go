@@ -45,8 +45,9 @@ const TerminalModeEndpoint = "endpoint"
 const ShimMarker = "# agy-rotate shim"
 
 // ParseShim 从包装脚本内容读回生成时的参数；不是本工具生成的脚本时 ok 为 false。
+// 只认模板固定的前两行，正文里提到标记的第三方脚本不算，避免被当成自己的删掉或覆盖。
 func ParseShim(script []byte) (p ShimParams, ok bool) {
-	if !bytes.Contains(script, []byte(ShimMarker)) {
+	if !bytes.HasPrefix(script, []byte("#!/bin/sh\n"+ShimMarker+"\n")) {
 		return ShimParams{}, false
 	}
 	for line := range strings.Lines(string(script)) {
