@@ -177,20 +177,8 @@ func TestServerURLDiscoversCustomWebPortFromCompose(t *testing.T) {
 		},
 		{
 			name:      "去掉引号和行内注释，跳过注释行",
-			compose:   "      # AGY_ROTATE_PUBLIC_URL: https://commented.invalid\r\n      AGY_ROTATE_PUBLIC_URL: \"https://gw.example.test/\" # \"prod\"\r\n      AGY_ROTATE_PROXY_LISTEN: '0.0.0.0:18221' # proxy\r\n",
+			compose:   "      # AGY_ROTATE_PUBLIC_URL: https://commented.invalid\r\n      AGY_ROTATE_PUBLIC_URL: \"https://gw.example.test/\" # prod\r\n      AGY_ROTATE_PROXY_LISTEN: '0.0.0.0:18221' # proxy\r\n",
 			wantURL:   "https://gw.example.test",
-			wantProxy: "127.0.0.1:18221",
-		},
-		{
-			name:      "大写协议、转义美元符、单引号包裹与未加引号末尾撇号",
-			compose:   "      AGY_ROTATE_PUBLIC_URL: HTTP://127.0.0.1:18220/app$$v1'\n      AGY_ROTATE_PROXY_LISTEN: '0.0.0.0:18221' # proxy\n",
-			wantURL:   "HTTP://127.0.0.1:18220/app$v1'",
-			wantProxy: "127.0.0.1:18221",
-		},
-		{
-			name:      "单引号标量中的双撇号与末尾冒号还原",
-			compose:   "      AGY_ROTATE_PUBLIC_URL: 'http://localhost:18220/sub$$1:''a''' # prod\n      AGY_ROTATE_PROXY_LISTEN: 0.0.0.0:18221\n",
-			wantURL:   "http://localhost:18220/sub$1:'a'",
 			wantProxy: "127.0.0.1:18221",
 		},
 		{
@@ -425,15 +413,15 @@ func TestCmdSetupLocalModeResetsRemotePublicURL(t *testing.T) {
 			t.Fatalf("fresh local serverURL() = %q, want http://127.0.0.1:18220", got)
 		}
 
-		// 2. 切到远程中心模式（含路径中的 $ 字符，验证 Compose 转义与 serverURL 还原一致）
+		// 2. 切到远程中心模式（带子路径）
 		t.Setenv("AGY_ROTATE_PUBLIC_URL", "")
 		out, err = captureCmdSetup(t, []string{
-			"--dir", dir, "--remote", "--public-url", "HTTPS://gateway.example.test/app$v1/", "--admin-password", "secret-pass", "--web-port", "18120",
+			"--dir", dir, "--remote", "--public-url", "https://gateway.example.test/app/", "--admin-password", "secret-pass", "--web-port", "18120",
 		})
 		if err != nil {
 			t.Fatalf("remote setup: %v", err)
 		}
-		if !strings.Contains(out, "https://gateway.example.test/app$v1") {
+		if !strings.Contains(out, "https://gateway.example.test/app") {
 			t.Fatalf("remote stdout missing normalized URL:\n%s", out)
 		}
 		remoteEnv := readEnvFile(filepath.Join(dir, ".env"))
@@ -442,12 +430,12 @@ func TestCmdSetupLocalModeResetsRemotePublicURL(t *testing.T) {
 		if savedHash == "" || savedBoot == "" {
 			t.Fatalf("remote credentials missing: hash=%q boot=%q", savedHash, savedBoot)
 		}
-		if got := serverURL(); got != "https://gateway.example.test/app$v1" {
+		if got := serverURL(); got != "https://gateway.example.test/app" {
 			t.Fatalf("remote serverURL() = %q", got)
 		}
 
 		// 3. 切回本机模式（未传 --public-url 且 shell 仍导出旧远程地址）：清除 .env 残留，保留远程凭据，compose/serverURL/提示一致指向本机端口
-		t.Setenv("AGY_ROTATE_PUBLIC_URL", "https://gateway.example.test/app$v1")
+		t.Setenv("AGY_ROTATE_PUBLIC_URL", "https://gateway.example.test/app")
 		out, err = captureCmdSetup(t, []string{"--dir", dir, "--remote=false", "--web-port", "18220"})
 		if err != nil {
 			t.Fatalf("switch to local default: %v", err)
@@ -476,16 +464,14 @@ func TestCmdSetupLocalModeResetsRemotePublicURL(t *testing.T) {
 			t.Fatalf("local default serverURL() = %q, want http://127.0.0.1:18220", got)
 		}
 
-		// 4. 本机模式显式指定 --public-url（127.0.0.1、含 $ 与末尾冒号、含末尾撇号）
+		// 4. 本机模式显式指定 --public-url
 		for _, tc := range []struct {
 			flagVal     string
 			wantURL     string
 			wantCompose string
 		}{
 			{"http://127.0.0.1:18220/", "http://127.0.0.1:18220", "AGY_ROTATE_PUBLIC_URL: http://127.0.0.1:18220"},
-			{"HTTP://localhost:18220/sub$1/", "http://localhost:18220/sub$1", "AGY_ROTATE_PUBLIC_URL: http://localhost:18220/sub$$1"},
-			{"http://localhost:18220/sub$1:", "http://localhost:18220/sub$1:", "AGY_ROTATE_PUBLIC_URL: 'http://localhost:18220/sub$$1:'"},
-			{"http://localhost:18220/a'", "http://localhost:18220/a'", "AGY_ROTATE_PUBLIC_URL: 'http://localhost:18220/a'''"},
+			{"http://localhost:18220/sub/", "http://localhost:18220/sub", "AGY_ROTATE_PUBLIC_URL: http://localhost:18220/sub"},
 		} {
 			out, err = captureCmdSetup(t, []string{
 				"--dir", dir, "--remote=false", "--web-port", "18220", "--public-url", tc.flagVal,
@@ -514,7 +500,7 @@ func TestCmdSetupLocalModeResetsRemotePublicURL(t *testing.T) {
 		// 5. 切回远程模式并省略 --public-url 复跑：对 .env 中手工写入的非规范远程地址自动规整，同时保留凭据
 		t.Setenv("AGY_ROTATE_PUBLIC_URL", "")
 		seeded := readEnvFile(filepath.Join(dir, ".env"))
-		seeded["AGY_ROTATE_PUBLIC_URL"] = "HTTPS://gw2.example.test///"
+		seeded["AGY_ROTATE_PUBLIC_URL"] = "https://gw2.example.test///"
 		if err := writeEnvFile(filepath.Join(dir, ".env"), seeded); err != nil {
 			t.Fatal(err)
 		}
@@ -549,11 +535,13 @@ func TestCmdSetupLocalModeResetsRemotePublicURL(t *testing.T) {
 			"ftp://gateway.example.test",
 			"https://",
 			"http://:18220",
-			"\nhttp://127.0.0.1:18220",
 			"http://127.0.0.1:18220\nFOO: bar",
 			"http://127.0.0.1:18220/q?a=\u0085b",
 			"http://127.0.0.1:18220/q?a=\u2028b",
 			"http://127.0.0.1:18220 # comment",
+			"http://127.0.0.1:18220/a$b",
+			"http://127.0.0.1:18220/a'",
+			"http://127.0.0.1:18220/a:",
 		} {
 			if _, err := captureCmdSetup(t, []string{"--dir", dir, "--remote=false", "--public-url", bad}); err == nil {
 				t.Errorf("cmdSetup(--public-url %q) should fail", bad)

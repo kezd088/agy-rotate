@@ -25,15 +25,10 @@ func serverURL() string {
 	if value := deploymentEnvValue("AGY_ROTATE_PUBLIC_URL"); value != "" {
 		return strings.TrimRight(value, "/")
 	}
-	if value := deploymentComposeValue("AGY_ROTATE_PUBLIC_URL"); hasHTTPPrefix(value) {
+	if value := deploymentComposeValue("AGY_ROTATE_PUBLIC_URL"); strings.HasPrefix(value, "http://") || strings.HasPrefix(value, "https://") {
 		return strings.TrimRight(value, "/")
 	}
 	return fmt.Sprintf("http://127.0.0.1:%d", defaultWebPort)
-}
-
-func hasHTTPPrefix(v string) bool {
-	lower := strings.ToLower(v)
-	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
 }
 
 func proxyAddr() string {
@@ -74,41 +69,11 @@ func deploymentComposeValue(key string) string {
 	for line := range strings.Lines(string(raw)) {
 		k, v, ok := strings.Cut(strings.TrimSpace(line), ":")
 		if ok && k == key {
-			return parseComposeScalar(v)
+			v, _, _ = strings.Cut(v, " #")
+			return strings.Trim(strings.TrimSpace(v), "\"'")
 		}
 	}
 	return ""
-}
-
-func parseComposeScalar(v string) string {
-	v = strings.TrimSpace(v)
-	switch {
-	case len(v) >= 2 && v[0] == '\'':
-		var b strings.Builder
-		for i := 1; i < len(v); i++ {
-			if v[i] == '\'' {
-				if i+1 < len(v) && v[i+1] == '\'' {
-					b.WriteByte('\'')
-					i++
-					continue
-				}
-				return strings.ReplaceAll(b.String(), "$$", "$")
-			}
-			b.WriteByte(v[i])
-		}
-	case len(v) >= 2 && v[0] == '"':
-		for i := 1; i < len(v); i++ {
-			if v[i] == '\\' && i+1 < len(v) {
-				i++
-				continue
-			}
-			if v[i] == '"' {
-				return strings.ReplaceAll(v[1:i], "$$", "$")
-			}
-		}
-	}
-	v, _, _ = strings.Cut(v, " #")
-	return strings.ReplaceAll(strings.TrimSpace(v), "$$", "$")
 }
 
 // localHTTP 访问本机服务，不走环境变量里的代理。

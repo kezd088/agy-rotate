@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -12,12 +13,11 @@ import (
 	"github.com/riba2534/agy-rotate/internal/gateway"
 	"github.com/riba2534/agy-rotate/internal/googleapi"
 	"github.com/riba2534/agy-rotate/internal/oauthprofile"
-	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
-	"unicode"
 )
 
 func cmdSetup(ctx context.Context, args []string) error {
@@ -100,18 +100,15 @@ func cmdSetup(ctx context.Context, args []string) error {
 	var composePublicURL string
 	if *remote {
 		env["AGY_ROTATE_REMOTE_ENABLED"] = "true"
-		public, err := normalizePublicURL(*publicURL)
+		// 没有指定时沿用 .env 里已有的公开地址
+		public, err := normalizePublicURL(cmp.Or(strings.TrimSpace(*publicURL), env["AGY_ROTATE_PUBLIC_URL"]))
 		if err != nil {
 			return err
 		}
 		if public != "" {
 			env["AGY_ROTATE_PUBLIC_URL"] = public
-		} else if existing, err := normalizePublicURL(env["AGY_ROTATE_PUBLIC_URL"]); err != nil {
-			return err
-		} else if existing != "" {
-			env["AGY_ROTATE_PUBLIC_URL"] = existing
 		}
-		composePublicURL = env["AGY_ROTATE_PUBLIC_URL"]
+		composePublicURL = public
 		if strings.TrimSpace(*adminPassword) != "" {
 			h, err := auth.HashPassword(*adminPassword)
 			if err != nil {
@@ -136,8 +133,8 @@ func cmdSetup(ctx context.Context, args []string) error {
 		env["AGY_ROTATE_BOOTSTRAP_TOKEN"] = strings.TrimSpace(*bootstrapToken)
 	} else {
 		env["AGY_ROTATE_REMOTE_ENABLED"] = "false"
-		// 切回本机模式时清除 .env 中残留的远程公开地址，避免 compose.yaml 与宿主 serverURL() 继续指向旧中心；
-		// 仅在命令行显式传入 --public-url 时覆盖本机默认地址，不沿用 shell 环境变量里的旧中心地址。
+		// 清掉 .env 里原来的中心地址，否则 compose.yaml 和本机命令会继续指向旧中心。
+		// 只认命令行传入的 --public-url，不沿用 shell 环境变量里的旧地址。
 		delete(env, "AGY_ROTATE_PUBLIC_URL")
 		if publicFlagSet {
 			public, err := normalizePublicURL(*publicURL)
@@ -181,27 +178,14 @@ func cmdSetup(ctx context.Context, args []string) error {
 	return nil
 }
 
+// publicURLPattern 只接受协议、主机、端口和普通路径，这样写进 .env 和 compose.yaml 时都不用转义。
+var publicURLPattern = regexp.MustCompile(`^https?://(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9._-]+)(:[0-9]+)?(/[A-Za-z0-9._~%/-]*)?$`)
+
+// normalizePublicURL 去掉首尾空白和末尾的斜杠；空值原样返回，表示没有指定。
 func normalizePublicURL(raw string) (string, error) {
-	for _, r := range raw {
-		if unicode.IsControl(r) || (unicode.IsSpace(r) && r != ' ') {
-			return "", fmt.Errorf("无效的 --public-url %q：不能包含控制字符或换行", raw)
-		}
+	value := strings.TrimSpace(raw)
+	if value != "" && !publicURLPattern.MatchString(value) {
+		return "", fmt.Errorf("公开地址 %q 无效：格式应为 https://主机[:端口][/路径]，不能带查询参数和特殊字符", value)
 	}
-	trimmed := strings.Trim(raw, " ")
-	if trimmed == "" {
-		return "", nil
-	}
-	if strings.ContainsRune(trimmed, ' ') {
-		return "", fmt.Errorf("无效的 --public-url %q：不能包含空白字符", trimmed)
-	}
-	u, err := url.Parse(trimmed)
-	if err != nil || u.Host == "" || u.Hostname() == "" {
-		return "", fmt.Errorf("无效的 --public-url %q：需要包含 http:// 或 https:// 以及主机名", trimmed)
-	}
-	scheme := strings.ToLower(u.Scheme)
-	if scheme != "http" && scheme != "https" {
-		return "", fmt.Errorf("无效的 --public-url %q：仅支持 http 或 https", trimmed)
-	}
-	u.Scheme = scheme
-	return strings.TrimRight(u.String(), "/"), nil
+	return strings.TrimRight(value, "/"), nil
 }
