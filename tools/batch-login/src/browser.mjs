@@ -207,6 +207,8 @@ export async function defaultBrowserFlow(opts) {
     headless,
     locale: 'en-US',
     viewport: { width: 1280, height: 900 },
+    // 100xAPI 出口代理走 HTTP/2 访问 Google 会挂起，HTTP/1.1 正常；固定关掉 HTTP/2。
+    args: ['--disable-http2'],
     ...(proxy ? { proxy } : {}),
   };
   const context = await chromium.launchPersistentContext(profileDir, launchOpts);
