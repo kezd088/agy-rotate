@@ -9,3 +9,8 @@
 *.db
 *.db-journal
 client.json
+
+# 批量登录工具：依赖和运行状态不进 Git
+tools/batch-login/node_modules/
+tools/batch-login/.state/
+tools/batch-login/*.pw

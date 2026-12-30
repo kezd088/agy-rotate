@@ -1,0 +1,19 @@
+{
+  "name": "agy-pool-batch-login",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "用浏览器自动化批量完成 agy 账号的 Google OAuth 授权；验证码/二次验证停下交给本人处理。",
+  "bin": {
+    "agy-batch-login": "./login.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "playwright": "1.65.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
