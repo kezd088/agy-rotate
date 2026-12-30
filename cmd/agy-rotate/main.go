@@ -26,6 +26,7 @@ import (
 	"github.com/riba2534/agy-rotate/internal/gateway"
 	"github.com/riba2534/agy-rotate/internal/googleapi"
 	"github.com/riba2534/agy-rotate/internal/lease"
+	"github.com/riba2534/agy-rotate/internal/openapi"
 	"github.com/riba2534/agy-rotate/internal/pool"
 	"github.com/riba2534/agy-rotate/internal/proxy"
 	"github.com/riba2534/agy-rotate/internal/store"
@@ -282,12 +283,19 @@ func cmdServe(ctx context.Context, args []string) error {
 		gatewayAdmin = gateway.AdminHandler(gateway.AdminConfig{Registry: st, Settings: st, Sessions: sessions, SessionIdle: sessionIdle})
 	}
 
+	proxyCfg := proxy.Config{Rotator: p, CA: ca, Dial: dial, Log: log}
 	proxySrv := &http.Server{
 		Addr:              *proxyListen,
-		Handler:           proxy.New(proxy.Config{Rotator: p, CA: ca, Dial: dial, Log: log}),
+		Handler:           proxy.New(proxyCfg),
 		ReadHeaderTimeout: 30 * time.Second,
 		IdleTimeout:       5 * time.Minute,
 	}
+	publicAPI := openapi.New(openapi.Config{
+		Forwarder: proxy.NewForwarder(proxyCfg),
+		Keys:      envCSV("AGY_ROTATE_API_KEYS", ""),
+		Models:    envCSV("AGY_ROTATE_MODELS", ""),
+		Log:       log,
+	})
 	webSrv := &http.Server{
 		Addr: *webListen,
 		Handler: web.New(web.Config{
@@ -304,7 +312,8 @@ func cmdServe(ctx context.Context, args []string) error {
 				}
 				return gatewayServer.Handler()
 			}(),
-			Log: log,
+			PublicAPI: publicAPI,
+			Log:       log,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       time.Minute,

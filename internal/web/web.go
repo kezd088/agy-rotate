@@ -49,6 +49,7 @@ type Config struct {
 	AdminAuth    *auth.Manager // 非空时启用管理员登录和 Cookie 会话
 	GatewayAdmin http.Handler  // 可选的机器、会话和网关管理 API
 	Gateway      http.Handler  // 可选的远程网关 API，使用机器 token 自己认证
+	PublicAPI    http.Handler  // 可选的 OpenAI 兼容模型接口，挂载在 /v1/
 	Log          *slog.Logger
 }
 
@@ -119,6 +120,9 @@ func (s *server) routes() http.Handler {
 	if s.cfg.Gateway != nil {
 		mux.Handle("/gateway/", s.cfg.Gateway)
 	}
+	if s.cfg.PublicAPI != nil {
+		mux.Handle("/v1/", s.cfg.PublicAPI)
+	}
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
 		st, err := ctl.State(r.Context())
 		s.reply(w, r, st, err)
@@ -179,6 +183,7 @@ func (s *server) routes() http.Handler {
 
 func (s *server) publicPath(path string) bool {
 	return path == "/healthz" || path == "/login" || path == "/oauth-callback" || strings.HasPrefix(path, "/gateway/") ||
+		strings.HasPrefix(path, "/v1/") ||
 		path == "/api/auth/login" || path == "/api/auth/me" || strings.HasPrefix(path, "/static/")
 }
 
