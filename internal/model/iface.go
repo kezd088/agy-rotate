@@ -72,16 +72,25 @@ type Rotator interface {
 	Report(ctx context.Context, a Attempt) (switchAccount bool)
 }
 
+// SlotRotator 是 Rotator 的可选扩展：选号的同时占用账号的一个并发槽。
+type SlotRotator interface {
+	// Acquire 选号并占用该账号一个并发槽，exclude 的含义与 Pick 相同。
+	// group 为空表示非推理请求：同样分给最空闲的账号，但不受并发上限约束，也不排队。
+	// 成功时 release 不为 nil，这次尝试彻底结束后必须且只能调用一次；失败时不占槽，release 为 nil。
+	// 有可用账号但都满槽时等待到有空槽或 ctx 取消；没有可用账号时立即返回 ErrNoAccount。
+	Acquire(ctx context.Context, group Group, exclude []string) (l Lease, release func(), err error)
+}
+
 // Controller 是看板依赖的账号池接口，由 internal/pool 实现。
 type Controller interface {
 	State(ctx context.Context) (State, error)
 	// RefreshQuota 立即刷新一个账号的额度。
 	RefreshQuota(ctx context.Context, email string) error
-	// RefreshAll 在后台依次刷新全部启用账号的额度，立即返回。
+	// RefreshAll 在后台并行刷新全部启用账号的额度，立即返回。
 	RefreshAll(ctx context.Context) error
 	// Recheck 重新调用 loadCodeAssist 和额度接口，可能改变账号状态（例如验证完成后恢复 active）。
 	Recheck(ctx context.Context, email string) error
-	// SetCurrent 把账号设为所有分组的当前账号（之后仍按阈值自动换号）。
+	// SetCurrent 把账号设为所有分组的当前账号。只影响 Rotator.Pick，SlotRotator.Acquire 不看当前账号。
 	SetCurrent(ctx context.Context, email string) error
 	SetEnabled(ctx context.Context, email string, enabled bool) error
 	RemoveAccount(ctx context.Context, email string) error

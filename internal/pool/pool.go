@@ -3,6 +3,7 @@
 package pool
 
 import (
+	"container/list"
 	"context"
 	"fmt"
 	"log/slog"
@@ -20,19 +21,25 @@ type Config struct {
 	AfterUseRefresh time.Duration    // 推理成功后同一账号最短刷新间隔，默认 60s
 	RecheckInterval time.Duration    // validation_required/error 账号的自动复查间隔，默认 6h
 	Now             func() time.Time // 测试注入，默认 time.Now
+
+	AccountMaxConcurrent int // 每个账号同时承接的推理请求上限，两个额度分组合计，默认 2
+	CheckConcurrency     int // 后台检查同时进行的账号数，默认 8
 }
 
 const (
 	defaultThreshold = 0.10
 	maxThreshold     = 0.9
-	tokenMinTTL      = 5 * time.Minute  // 缓存令牌剩余有效期低于它时刷新
-	shortCooldown    = 60 * time.Second // 429 没有等待提示时的冷却
-	authCooldown     = 5 * time.Minute  // 强制刷新令牌后仍 401 的冷却
-	maxCheckFailures = 3                // 连续几次临时失败后把 active 改成 error
-	checkGap         = 2 * time.Second  // 后台串行检查之间的间隔
+	tokenMinTTL      = 5 * time.Minute        // 缓存令牌剩余有效期低于它时刷新
+	shortCooldown    = 60 * time.Second       // 429 没有等待提示时的冷却
+	authCooldown     = 5 * time.Minute        // 强制刷新令牌后仍 401 的冷却
+	maxCheckFailures = 3                      // 连续几次临时失败后把 active 改成 error
+	checkGap         = 200 * time.Millisecond // 每个后台检查 worker 相邻两次检查之间的间隔
 	tickInterval     = time.Minute
 	pruneAge         = 14 * 24 * time.Hour
 	eventLimit       = 50
+
+	defaultAccountMaxConcurrent = 2
+	defaultCheckConcurrency     = 8
 
 	keyThreshold = "threshold"
 )
@@ -48,18 +55,23 @@ type Pool struct {
 	api model.GoogleAPI
 	cfg Config
 	log *slog.Logger
-	gap time.Duration // 后台串行检查的间隔，测试里改成 0
+	gap time.Duration // 每个后台检查 worker 的间隔，测试里改成 0
+
+	checkSlots chan struct{} // 全部后台检查批次共用的并发名额
 
 	mu        sync.Mutex // 保护下面的内存状态，锁内不做 I/O
 	accounts  map[string]*model.Account
 	cooldowns map[cdKey]model.Cooldown
 	current   map[model.Group]string
 	threshold float64
-	failures  map[string]int       // 连续临时检查失败次数
-	statusVer map[string]int64     // 状态版本，状态真正变化时递增；检查结束时据此判断状态是否被别处改过
-	checkSeq  int64                // 检查的先后序号，检查开始和发出额度查询时各取一次
-	quotaSeq  map[string]int64     // 写入当前额度的那次查询的序号；更早发出的查询晚返回时不能覆盖它
-	queued    map[string]time.Time // 推理成功后最近一次排队刷新额度的时间，用于去抖
+	failures  map[string]int         // 连续临时检查失败次数
+	statusVer map[string]int64       // 状态版本，状态真正变化时递增；检查结束时据此判断状态是否被别处改过
+	checkSeq  int64                  // 检查的先后序号，检查开始和发出额度查询时各取一次
+	quotaSeq  map[string]int64       // 写入当前额度的那次查询的序号；更早发出的查询晚返回时不能覆盖它
+	queued    map[string]time.Time   // 推理成功后最近一次排队刷新额度的时间，用于去抖
+	loads     map[string]accountLoad // 各账号在途请求数，只在内存里，重启归零
+	loadSeq   int64
+	waiters   list.List // 排队等槽的 *waiter，先来后到
 
 	// persistMu 串行化 Store 写入：每次写入都在它之下重新取内存快照，
 	// 所以并发写入时最后落盘的一定是最新状态。
@@ -89,6 +101,12 @@ func New(st model.Store, api model.GoogleAPI, cfg Config, log *slog.Logger) (*Po
 	if cfg.RecheckInterval == 0 {
 		cfg.RecheckInterval = 6 * time.Hour
 	}
+	if cfg.AccountMaxConcurrent <= 0 {
+		cfg.AccountMaxConcurrent = defaultAccountMaxConcurrent
+	}
+	if cfg.CheckConcurrency <= 0 {
+		cfg.CheckConcurrency = defaultCheckConcurrency
+	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -105,6 +123,9 @@ func New(st model.Store, api model.GoogleAPI, cfg Config, log *slog.Logger) (*Po
 		statusVer: map[string]int64{},
 		quotaSeq:  map[string]int64{},
 		queued:    map[string]time.Time{},
+		loads:     map[string]accountLoad{},
+
+		checkSlots: make(chan struct{}, cfg.CheckConcurrency),
 	}
 	p.ctx, p.stop = context.WithCancel(context.Background())
 

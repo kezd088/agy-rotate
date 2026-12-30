@@ -200,5 +200,8 @@ var ErrBootstrapDisabled = errors.New("远程注册未开启")
 // ErrBootstrapInvalid 表示提交的一次性机器注册令牌不匹配。
 var ErrBootstrapInvalid = errors.New("注册令牌无效")
 
+// ErrAccountBusy 表示指定账号可用，但并发槽已占满。
+var ErrAccountBusy = errors.New("账号并发已满")
+
 // ErrConflict 表示唯一约束或资源冲突。
 var ErrConflict = errors.New("资源冲突")

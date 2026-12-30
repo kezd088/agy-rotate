@@ -234,6 +234,8 @@ type AccountView struct {
 	CheckedAt     time.Time    `json:"checkedAt,omitzero"`
 	LastUsedAt    time.Time    `json:"lastUsedAt,omitzero"`
 	Requests24h   RequestCount `json:"requests24h"`
+	Inflight      int          `json:"inflight"`       // 正在承接的推理请求数（占用的并发槽）
+	MaxConcurrent int          `json:"max_concurrent"` // 单号推理并发上限
 }
 
 // State 是看板 /api/state 的完整返回。

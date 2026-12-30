@@ -10,11 +10,13 @@ import (
 )
 
 var (
-	_ model.Rotator    = (*Pool)(nil)
-	_ model.Controller = (*Pool)(nil)
+	_ model.Rotator     = (*Pool)(nil)
+	_ model.SlotRotator = (*Pool)(nil)
+	_ model.Controller  = (*Pool)(nil)
 )
 
-// Pick 为一次上游尝试挑账号并返回可用的 access token。
+// Pick 为一次上游尝试挑账号并返回可用的 access token。它按 current 粘性选号，不占并发槽；
+// 代理走的是按负载均衡选号的 Acquire，Pick 只留给不支持占槽的调用方。
 func (p *Pool) Pick(ctx context.Context, group model.Group, exclude []string) (model.Lease, error) {
 	skip := make(map[string]bool, len(exclude))
 	for _, e := range exclude {

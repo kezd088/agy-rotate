@@ -3,6 +3,7 @@ package lease
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -32,6 +33,12 @@ func identityFrom(ctx context.Context) (Identity, bool) {
 // AccountLeaser 是 pool.Pool 提供的指定账号租约接口。
 type AccountLeaser interface {
 	LeaseFor(context.Context, string, model.Group) (model.Lease, error)
+}
+
+// SlotLeaser 是 AccountLeaser 的可选扩展，由 pool.Pool 提供：返回指定账号租约的同时占用它的一个并发槽。
+// 账号可用但已满槽时返回 model.ErrAccountBusy。
+type SlotLeaser interface {
+	AcquireFor(context.Context, string, model.Group) (model.Lease, func(), error)
 }
 
 // SessionStore 是可选的远程会话持久化接口。持久化失败不会阻断请求。
@@ -78,7 +85,10 @@ type Scheduler struct {
 	persistMu sync.Mutex
 }
 
-var _ model.Rotator = (*Scheduler)(nil)
+var (
+	_ model.Rotator     = (*Scheduler)(nil)
+	_ model.SlotRotator = (*Scheduler)(nil)
+)
 
 func New(cfg Config) (*Scheduler, error) {
 	if cfg.Base == nil {
@@ -97,17 +107,63 @@ func New(cfg Config) (*Scheduler, error) {
 		now: cfg.Now, log: cfg.Log, entries: make(map[key]entry)}, nil
 }
 
+// Pick 按会话粘性选号，不占并发槽。
 func (s *Scheduler) Pick(ctx context.Context, group model.Group, exclude []string) (model.Lease, error) {
+	l, _, err := s.assign(ctx, group, exclude, false)
+	return l, err
+}
+
+// Acquire 按会话粘性选号并占用一个并发槽，见 model.SlotRotator。
+// 基础池或账号接口不支持占槽时，对应的那一步退回不占槽的旧接口。
+func (s *Scheduler) Acquire(ctx context.Context, group model.Group, exclude []string) (model.Lease, func(), error) {
+	return s.assign(ctx, group, exclude, true)
+}
+
+// fromBase 从基础池选号。成功时 release 一定不为 nil；ctx 已取消时不留下占用的槽。
+func (s *Scheduler) fromBase(ctx context.Context, group model.Group, exclude []string, slot bool) (l model.Lease, release func(), err error) {
+	if base, ok := s.base.(model.SlotRotator); ok && slot {
+		l, release, err = base.Acquire(ctx, group, exclude)
+	} else {
+		l, err = s.base.Pick(ctx, group, exclude)
+	}
+	return settle(ctx, l, release, err)
+}
+
+// fromBound 取会话绑定账号的租约，约定同 fromBase。
+func (s *Scheduler) fromBound(ctx context.Context, email string, group model.Group, slot bool) (l model.Lease, release func(), err error) {
+	if accounts, ok := s.accounts.(SlotLeaser); ok && slot {
+		l, release, err = accounts.AcquireFor(ctx, email, group)
+	} else {
+		l, err = s.accounts.LeaseFor(ctx, email, group)
+	}
+	return settle(ctx, l, release, err)
+}
+
+func settle(ctx context.Context, l model.Lease, release func(), err error) (model.Lease, func(), error) {
+	if release == nil {
+		release = func() {}
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		if err == nil {
+			release()
+		}
+		return model.Lease{}, nil, ctxErr
+	}
+	if err != nil {
+		return model.Lease{}, nil, err
+	}
+	return l, release, nil
+}
+
+// assign 是 Pick 和 Acquire 的共同流程，slot 表示是否占槽。绑定账号可用但满槽时，
+// 本次溢流到基础池选出的账号，会话绑定不变。
+func (s *Scheduler) assign(ctx context.Context, group model.Group, exclude []string, slot bool) (model.Lease, func(), error) {
 	if err := ctx.Err(); err != nil {
-		return model.Lease{}, err
+		return model.Lease{}, nil, err
 	}
 	id, ok := identityFrom(ctx)
 	if !ok || group == "" {
-		l, err := s.base.Pick(ctx, group, exclude)
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return model.Lease{}, ctxErr
-		}
-		return l, err
+		return s.fromBase(ctx, group, exclude, slot)
 	}
 	now := s.now()
 	k := key{machine: id.MachineID, session: id.SessionID, group: group}
@@ -127,48 +183,53 @@ func (s *Scheduler) Pick(ctx context.Context, group model.Group, exclude []strin
 	s.mu.Unlock()
 	if has {
 		if _, skip := excluded[e.email]; !skip && s.accounts != nil {
-			l, err := s.accounts.LeaseFor(ctx, e.email, group)
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return model.Lease{}, ctxErr
+			l, release, err := s.fromBound(ctx, e.email, group, slot)
+			if ctxErr := ctx.Err(); err != nil && ctxErr != nil {
+				return model.Lease{}, nil, ctxErr
 			}
 			if err == nil {
 				s.touch(id, group, e, now)
-				return l, nil
+				return l, release, nil
 			}
-			s.releaseKey(k, e.email)
-		} else if _, skip := excluded[e.email]; !skip {
+			if !errors.Is(err, model.ErrAccountBusy) {
+				s.releaseKey(k, e.email)
+			}
+		} else if !skip {
 			// 没有指定账号接口时仍尝试基础池，避免破坏自定义 Rotator。
-			l, err := s.base.Pick(ctx, group, exclude)
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return model.Lease{}, ctxErr
+			l, release, err := s.fromBase(ctx, group, exclude, slot)
+			if ctxErr := ctx.Err(); err != nil && ctxErr != nil {
+				return model.Lease{}, nil, ctxErr
 			}
 			if err == nil && l.Email == e.email {
 				s.touch(id, group, e, now)
-				return l, nil
+				return l, release, nil
+			}
+			if err == nil {
+				release()
 			}
 			s.releaseKey(k, e.email)
 		}
 	}
 
-	l, err := s.base.Pick(ctx, group, exclude)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return model.Lease{}, ctxErr
-	}
+	l, release, err := s.fromBase(ctx, group, exclude, slot)
 	if err != nil {
-		return model.Lease{}, err
+		return model.Lease{}, nil, err
 	}
+	now = s.now() // 可能排过队
 	s.mu.Lock()
-	if cur, exists := s.entries[k]; exists && cur.email == l.Email {
+	cur, exists := s.entries[k]
+	_, failed := excluded[cur.email]
+	if exists && !failed {
+		// 绑定仍然有效：选中的就是它、本次是溢流，或同一会话的并发请求刚绑定了别的账号
 		cur.lastSeenAt = now
 		cur.requests++
-		e = cur
+		s.entries[k] = cur
 	} else {
-		e = entry{email: l.Email, createdAt: now, lastSeenAt: now, requests: 1}
+		s.entries[k] = entry{email: l.Email, createdAt: now, lastSeenAt: now, requests: 1}
 	}
-	s.entries[k] = e
 	s.mu.Unlock()
 	s.persist(k)
-	return l, nil
+	return l, release, nil
 }
 
 func (s *Scheduler) Token(ctx context.Context, email string, force bool) (string, error) {

@@ -227,7 +227,10 @@ func cmdServe(ctx context.Context, args []string) error {
 		api.HTTP = googleapi.NewHTTPClient(dial)
 		log.Info("已启用上游代理")
 	}
-	p, err := pool.New(st, api, pool.Config{}, log)
+	p, err := pool.New(st, api, pool.Config{
+		AccountMaxConcurrent: envInt("AGY_ROTATE_ACCOUNT_MAX_CONCURRENT", 0), // 0 表示用账号池的默认值
+		CheckConcurrency:     envInt("AGY_ROTATE_CHECK_CONCURRENCY", 0),
+	}, log)
 	if err != nil {
 		return fmt.Errorf("初始化账号池: %w", err)
 	}

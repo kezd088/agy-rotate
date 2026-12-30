@@ -210,7 +210,7 @@ agy-rotate client status
 
 代理只处理允许的 Cloud Code 主机。它会移除 agy 原始 Authorization，换成账号池账号的 access token，并按账号 project 改写请求体中的项目字段。响应头和流式内容会原样返回。
 
-模型请求按模型名分为 Gemini 和 Claude/GPT 两组。每组独立维护当前账号和额度状态。
+模型请求按模型名分为 Gemini 和 Claude/GPT 两组。每组独立计算额度和冷却。请求分给当前最空闲的可用账号，单个账号的并发有上限，全部满槽时排队。
 
 ## 日常运维
 
@@ -242,6 +242,8 @@ agy-rotate shim uninstall
 | `AGY_ROTATE_BOOTSTRAP_TOKEN` | 首次机器注册 token |
 | `AGY_ROTATE_SESSION_IDLE` | 会话租约空闲时间，默认 `30m` |
 | `AGY_ROTATE_ALLOWED_TARGETS` | 允许的 Cloud Code 主机列表 |
+| `AGY_ROTATE_ACCOUNT_MAX_CONCURRENT` | 每个账号同时承接的推理请求上限，默认 `2` |
+| `AGY_ROTATE_CHECK_CONCURRENCY` | 后台额度检查的并发账号数，默认 `8` |
 | `AGY_ROTATE_UPSTREAM_PROXY` | 访问 Google 用的 HTTP 代理，默认直连，见[配置参考](docs/configuration.md#上游代理) |
 
 ### 客户端环境变量

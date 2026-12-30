@@ -91,6 +91,7 @@ func (p *Pool) view(a *model.Account, counts map[string]model.RequestCount, now 
 		Email: a.Email, Note: a.Note, Status: a.Status, StatusDetail: a.StatusDetail,
 		ValidationURL: a.ValidationURL, Enabled: a.Enabled, TierName: a.TierName, PaidTier: a.PaidTier,
 		Quota: a.Quota, CheckedAt: a.CheckedAt, LastUsedAt: a.LastUsedAt, Requests24h: counts[a.Email],
+		Inflight: p.loads[a.Email].infer, MaxConcurrent: p.cfg.AccountMaxConcurrent,
 	}
 	for _, g := range model.Groups {
 		if c, ok := p.cooldowns[cdKey{a.Email, g}]; ok && c.Until.After(now) {
@@ -142,7 +143,7 @@ func (p *Pool) AddAccount(ctx context.Context, tok model.OAuthToken, note string
 }
 
 // Import 批量新增或更新账号。先按邮箱并发检查订阅，非付费 Pro 和检查失败的账号不导入，原因放在 Skipped 里；
-// 其余条目写入后立即返回，复查在后台串行进行，不会恢复 tos_suspended 的号。
+// 其余条目写入后立即返回，复查在后台并行进行，不会恢复 tos_suspended 的号。
 func (p *Pool) Import(ctx context.Context, items []model.ImportItem) (model.ImportResult, error) {
 	kept, skipped := p.filterPaid(ctx, slices.Clone(items))
 	emails, res, err := p.upsert(ctx, kept)
@@ -159,7 +160,7 @@ func (p *Pool) Import(ctx context.Context, items []model.ImportItem) (model.Impo
 	for i, e := range emails {
 		jobs[i] = job{e, checkFull}
 	}
-	p.goTask(func(ctx context.Context) { p.serial(ctx, jobs) })
+	p.goTask(func(ctx context.Context) { p.runJobs(ctx, jobs) })
 	return res, nil
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/riba2534/agy-rotate/internal/model"
@@ -151,7 +152,7 @@ func (p *Pool) checkFailed(email string, err error, ver, seq int64) error {
 	return err
 }
 
-// RefreshAll 在后台依次刷新全部启用账号的额度，立即返回。
+// RefreshAll 在后台并行刷新全部启用账号的额度，立即返回。
 func (p *Pool) RefreshAll(ctx context.Context) error {
 	var jobs []job
 	p.mu.Lock()
@@ -162,7 +163,7 @@ func (p *Pool) RefreshAll(ctx context.Context) error {
 	}
 	p.mu.Unlock()
 	sortJobs(jobs)
-	p.goTask(func(ctx context.Context) { p.serial(ctx, jobs) })
+	p.goTask(func(ctx context.Context) { p.runJobs(ctx, jobs) })
 	return nil
 }
 
@@ -176,24 +177,52 @@ func sortJobs(jobs []job) {
 	slices.SortFunc(jobs, func(a, b job) int { return strings.Compare(a.email, b.email) })
 }
 
-// serial 依次执行检查，相邻两次间隔 p.gap；ctx 结束时停止。
-func (p *Pool) serial(ctx context.Context, jobs []job) {
-	for i, j := range jobs {
-		if i > 0 && p.gap > 0 {
-			t := time.NewTimer(p.gap)
-			select {
-			case <-ctx.Done():
-				t.Stop()
-				return
-			case <-t.C:
+// runJobs 用最多 CheckConcurrency 个 worker 并行执行检查，全部结束后返回；ctx 结束时停止。
+// 每个 worker 相邻两次检查间隔 p.gap；多个批次同时进行时共用 p.checkSlots，总并发仍不超过上限。
+func (p *Pool) runJobs(ctx context.Context, jobs []job) {
+	queue := make(chan job, len(jobs))
+	for _, j := range jobs {
+		queue <- j
+	}
+	close(queue)
+	var wg sync.WaitGroup
+	for range min(p.cfg.CheckConcurrency, len(jobs)) {
+		wg.Go(func() {
+			first := true
+			for j := range queue {
+				if !first && !sleep(ctx, p.gap) {
+					return
+				}
+				first = false
+				select {
+				case <-ctx.Done():
+					return
+				case p.checkSlots <- struct{}{}:
+				}
+				if ctx.Err() == nil {
+					if err := p.check(ctx, j.email, j.mode); err != nil {
+						p.log.Warn("检查账号失败", "email", j.email, "err", err)
+					}
+				}
+				<-p.checkSlots
 			}
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		if err := p.check(ctx, j.email, j.mode); err != nil {
-			p.log.Warn("检查账号失败", "email", j.email, "err", err)
-		}
+		})
+	}
+	wg.Wait()
+}
+
+// sleep 等待 d，ctx 先结束时返回 false。
+func sleep(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
 	}
 }
 
@@ -223,7 +252,7 @@ func (p *Pool) tick(ctx context.Context) {
 			p.lastPrune = now
 		}
 	}
-	p.serial(ctx, p.dueJobs(now))
+	p.runJobs(ctx, p.dueJobs(now))
 }
 
 // dueJobs 列出到期的后台检查：额度超过 QuotaInterval 未刷新、或耗尽窗口在上次检查后已重置的 active 账号刷新额度；

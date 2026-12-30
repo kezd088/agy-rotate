@@ -42,6 +42,11 @@ type call struct {
 	method   string                     // URL 路径里 ":" 之后的方法名
 	modelID  string
 	group    model.Group
+
+	tried   []string
+	last    *failure        // 最近一次非 2xx 上游响应
+	no429   map[string]bool // 返回过无等待提示 429 的账号
+	netErrs int
 }
 
 func (p *proxy) forward(w http.ResponseWriter, r *http.Request, host, via string) {
@@ -72,7 +77,7 @@ func (p *proxy) forward(w http.ResponseWriter, r *http.Request, host, via string
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "agy-rotate: 读取请求体失败")
 		return
 	}
-	c := &call{p: p, r: r, host: host, upstream: upstream, via: via, header: r.Header.Clone(), body: body}
+	c := &call{p: p, r: r, host: host, upstream: upstream, via: via, header: r.Header.Clone(), body: body, no429: map[string]bool{}}
 	removeHopHeaders(c.header)
 	c.header.Del("Authorization")
 	c.header.Del("Content-Length")
@@ -146,19 +151,13 @@ func gunzip(b []byte, limit int64) ([]byte, error) {
 // run 按契约循环：选号 → 发送 → 按结果换号重放或把响应写回下游。
 func (c *call) run(w http.ResponseWriter) {
 	ctx := c.r.Context()
-	var (
-		tried   []string
-		last    *failure            // 最近一次非 2xx 上游响应
-		no429   = map[string]bool{} // 返回过无等待提示 429 的账号
-		netErrs int
-	)
 	for try := 1; ; try++ {
-		lease, err := c.p.cfg.Rotator.Pick(ctx, c.group, tried)
+		lease, release, err := c.acquire(ctx)
 		if err != nil {
 			switch {
 			case ctx.Err() != nil:
-			case last != nil:
-				last.writeTo(w)
+			case c.last != nil:
+				c.last.writeTo(w)
 			case errors.Is(err, model.ErrNoAccount):
 				writeError(w, http.StatusServiceUnavailable, "UNAVAILABLE", "agy-rotate: 没有可用账号")
 			default:
@@ -167,70 +166,88 @@ func (c *call) run(w http.ResponseWriter) {
 			}
 			return
 		}
-
-		a := model.Attempt{Email: lease.Email, Group: c.group, Model: c.modelID, Method: c.method, Via: c.via, Try: try}
-		start := time.Now()
-		resp, err := c.do(ctx, lease, try)
-		var f *failure
-		if err == nil && (resp.StatusCode < 200 || resp.StatusCode > 299) {
-			f = readFailure(resp)
-		}
-		a.Duration = time.Since(start)
-
-		if err != nil {
-			if ctx.Err() != nil { // 下游已断开，不算账号的失败
-				a.Err = "下游已断开"
-				c.logAttempt(a)
-				return
-			}
-			a.Err = err.Error()
-			c.logAttempt(a)
-			netErrs++
-			if c.report(ctx, a) && netErrs <= maxNetRetries && try < c.p.cfg.MaxTries {
-				tried = append(tried, lease.Email)
-				continue
-			}
-			writeError(w, http.StatusBadGateway, "UNAVAILABLE", "agy-rotate: 上游网络错误")
+		if !c.attempt(ctx, w, lease, release, try) {
 			return
 		}
-
-		a.Status, a.Header = resp.StatusCode, resp.Header
-		if f == nil {
-			err := stream(w, resp)
-			a.Duration = time.Since(start)
-			if err != nil {
-				a.Err = err.Error()
-			}
-			c.logAttempt(a)
-			c.report(ctx, a)
-			if err != nil {
-				// 已经开始写响应，只能断开连接，避免下游把截断的流当成完整响应。
-				panic(http.ErrAbortHandler)
-			}
-			return
-		}
-
-		if f.readErr != nil {
-			if ctx.Err() != nil { // 读取错误体期间下游已断开，不算账号的失败
-				a.Err = "下游已断开"
-				c.logAttempt(a)
-				return
-			}
-			a.Err = f.readErr.Error()
-		}
-		a.Body = f.decoded()
-		c.logAttempt(a)
-		switchAccount := c.report(ctx, a)
-		if a.Status == http.StatusTooManyRequests && model.ParseRetryHint(time.Now(), resp.Header, a.Body).Delay == 0 {
-			no429[lease.Email] = true
-		}
-		last = f
-		if !switchAccount || try >= c.p.cfg.MaxTries || len(no429) >= 2 {
-			f.writeTo(w)
-			return
-		}
-		tried = append(tried, lease.Email)
 	}
+}
+
+// acquire 为一次尝试选号；账号池支持时同时占用并发槽，release 一定不为 nil。
+func (c *call) acquire(ctx context.Context) (model.Lease, func(), error) {
+	if rot, ok := c.p.cfg.Rotator.(model.SlotRotator); ok {
+		return rot.Acquire(ctx, c.group, c.tried)
+	}
+	l, err := c.p.cfg.Rotator.Pick(ctx, c.group, c.tried)
+	return l, func() {}, err
+}
+
+// attempt 用 lease 完成一次尝试，返回 true 表示应换号重放。返回或 panic 时释放并发槽，
+// 这时结果已经回报，冷却中的账号不会再被交给排队的请求。
+func (c *call) attempt(ctx context.Context, w http.ResponseWriter, lease model.Lease, release func(), try int) (retry bool) {
+	defer release()
+	a := model.Attempt{Email: lease.Email, Group: c.group, Model: c.modelID, Method: c.method, Via: c.via, Try: try}
+	start := time.Now()
+	resp, err := c.do(ctx, lease, try)
+	var f *failure
+	if err == nil && (resp.StatusCode < 200 || resp.StatusCode > 299) {
+		f = readFailure(resp)
+	}
+	a.Duration = time.Since(start)
+
+	if err != nil {
+		if ctx.Err() != nil { // 下游已断开，不算账号的失败
+			a.Err = "下游已断开"
+			c.logAttempt(a)
+			return false
+		}
+		a.Err = err.Error()
+		c.logAttempt(a)
+		c.netErrs++
+		if c.report(ctx, a) && c.netErrs <= maxNetRetries && try < c.p.cfg.MaxTries {
+			c.tried = append(c.tried, lease.Email)
+			return true
+		}
+		writeError(w, http.StatusBadGateway, "UNAVAILABLE", "agy-rotate: 上游网络错误")
+		return false
+	}
+
+	a.Status, a.Header = resp.StatusCode, resp.Header
+	if f == nil {
+		err := stream(w, resp)
+		a.Duration = time.Since(start)
+		if err != nil {
+			a.Err = err.Error()
+		}
+		c.logAttempt(a)
+		c.report(ctx, a)
+		if err != nil {
+			// 已经开始写响应，只能断开连接，避免下游把截断的流当成完整响应。
+			panic(http.ErrAbortHandler)
+		}
+		return false
+	}
+
+	if f.readErr != nil {
+		if ctx.Err() != nil { // 读取错误体期间下游已断开，不算账号的失败
+			a.Err = "下游已断开"
+			c.logAttempt(a)
+			return false
+		}
+		a.Err = f.readErr.Error()
+	}
+	a.Body = f.decoded()
+	c.logAttempt(a)
+	switchAccount := c.report(ctx, a)
+	if a.Status == http.StatusTooManyRequests && model.ParseRetryHint(time.Now(), resp.Header, a.Body).Delay == 0 {
+		c.no429[lease.Email] = true
+	}
+	c.last = f
+	if !switchAccount || try >= c.p.cfg.MaxTries || len(c.no429) >= 2 {
+		f.writeTo(w)
+		return false
+	}
+	c.tried = append(c.tried, lease.Email)
+	return true
 }
 
 // do 用 lease 发送一次；上游返回 401 时强制刷新令牌，用同一账号重发一次。

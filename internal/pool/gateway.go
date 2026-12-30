@@ -11,13 +11,25 @@ import (
 // LeaseFor 返回指定账号在目标分组的令牌，供中心网关保持会话粘性。
 // 复用账号池的资格校验（禁用、状态、授权、分组冷却与额度可用性），保留未用尽时的粘性；
 // 刷新令牌返回后会重新校验资格，避免在等待刷新期间已被冷却、禁用或耗尽的账号继续被租出。
+// 账号已满槽时返回 ErrAccountBusy；它自己不占槽，要占槽用 AcquireFor。
 func (p *Pool) LeaseFor(ctx context.Context, email string, group model.Group) (model.Lease, error) {
 	if err := ctx.Err(); err != nil {
 		return model.Lease{}, err
 	}
-	if _, err := p.leaseAccount(email, group, p.now()); err != nil {
+	p.mu.Lock()
+	_, err := p.leasable(email, group, p.now())
+	if err == nil && p.full(email, group) {
+		err = model.ErrAccountBusy
+	}
+	p.mu.Unlock()
+	if err != nil {
 		return model.Lease{}, err
 	}
+	return p.leaseToken(ctx, email, group)
+}
+
+// leaseToken 取账号的令牌，返回前重新校验资格。
+func (p *Pool) leaseToken(ctx context.Context, email string, group model.Group) (model.Lease, error) {
 	token, err := p.Token(ctx, email, false)
 	if err := ctx.Err(); err != nil {
 		return model.Lease{}, err
@@ -35,6 +47,11 @@ func (p *Pool) LeaseFor(ctx context.Context, email string, group model.Group) (m
 func (p *Pool) leaseAccount(email string, group model.Group, now time.Time) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.leasable(email, group, now)
+}
+
+// leasable 校验账号能否承接目标分组，返回它的 project；不看并发槽。调用方持有 p.mu。
+func (p *Pool) leasable(email string, group model.Group, now time.Time) (string, error) {
 	a, ok := p.accounts[email]
 	if !ok {
 		return "", notFound(email)
