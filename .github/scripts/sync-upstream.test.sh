@@ -22,8 +22,8 @@ run_sync() {
 }
 
 # 上游、fork 各一份
-git init -q --bare "$TMP/upstream.git"
-git init -q --bare "$TMP/fork.git"
+git init -q --bare -b main "$TMP/upstream.git"
+git init -q --bare -b main "$TMP/fork.git"
 mkdir -p "$TMP/seed"
 git_init "$TMP/seed"
 commit "$TMP/seed" init a.txt
