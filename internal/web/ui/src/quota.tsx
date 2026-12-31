@@ -38,7 +38,7 @@ export function QuotaLeft({
       <span className="w-9 shrink-0 text-right">
         <Figure level={level}>{pct(left)}</Figure>
       </span>
-      <span className="shrink-0 text-muted-foreground tabular-nums">
+      <span className={`shrink-0 text-muted-foreground tabular-nums ${full ? "w-28" : ""}`}>
         {resetAt !== null && (full ? `${until(resetAt, now)} · ${fullTime(resetAt).slice(5)}` : until(resetAt, now))}
       </span>
     </>

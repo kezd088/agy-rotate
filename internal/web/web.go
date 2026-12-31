@@ -10,10 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -126,7 +128,7 @@ func (s *server) routes() http.Handler {
 	ctl := s.cfg.Ctl
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.index)
-	mux.HandleFunc("GET /static/{file}", serveStatic)
+	mux.HandleFunc("GET /static/{path...}", serveStatic)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
@@ -273,14 +275,32 @@ func (s *server) index(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// serveStatic 只提供嵌入的 JS 和 CSS；HTML 是模板，经 index 渲染后才能访问。
+// staticTypes 是能直接取的静态文件类型。HTML 是模板，经 renderPage 渲染后才能访问，不在里面。
+var staticTypes = map[string]string{
+	".js":    "text/javascript; charset=utf-8",
+	".css":   "text/css; charset=utf-8",
+	".svg":   "image/svg+xml",
+	".woff2": "font/woff2",
+}
+
+// serveStatic 提供嵌入的前端构建产物。assets/ 下的文件名带内容哈希，可以长期缓存；其余每次都问一遍。
 func serveStatic(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("file")
-	if !strings.HasSuffix(name, ".js") && !strings.HasSuffix(name, ".css") {
+	name := r.PathValue("path")
+	contentType, ok := staticTypes[path.Ext(name)]
+	if !ok || !fs.ValidPath(name) {
 		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("Cache-Control", "no-cache")
+	if _, err := fs.Stat(staticFS, "static/"+name); err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", contentType)
+	if strings.HasPrefix(name, "assets/") {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
 	http.ServeFileFS(w, r, staticFS, "static/"+name)
 }
 

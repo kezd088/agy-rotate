@@ -39,7 +39,7 @@ function LoginPage() {
       <form
         noValidate
         onSubmit={send}
-        className="flex w-full max-w-80 flex-col gap-6 rounded-xl border bg-card p-6"
+        className="flex w-full max-w-80 flex-col gap-4 rounded-xl border bg-card p-6"
       >
         <h1 className="flex items-center gap-2 text-lg text-foreground">
           <img src={symbol} alt="" className="size-6 dark:hidden" />

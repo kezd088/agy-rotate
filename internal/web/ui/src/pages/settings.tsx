@@ -15,18 +15,18 @@ import { reloadPool, useStore } from "@/store"
 const MOST = 90
 
 const Block = ({ name, children }: { name: string; children: ReactNode }) => (
-  <section className="rounded-xl border bg-card">
+  <section className="min-w-0 rounded-xl border bg-card">
     <h2 className="flex h-10 items-center border-b px-4 text-foreground">{name}</h2>
     <div className="flex flex-col gap-4 p-4">{children}</div>
   </section>
 )
-/** 一项设置：左边名字，右边值 */
+/** 一项：左边名字，右边值，都是一行高 */
 const Row = ({ name, htmlFor, children }: { name: string; htmlFor?: string; children: ReactNode }) => (
-  <div className="flex items-start gap-4 max-sm:flex-col max-sm:gap-2">
-    <label htmlFor={htmlFor} className="flex min-h-8 w-24 shrink-0 items-center text-muted-foreground">
+  <div className="flex h-8 items-center gap-4">
+    <label htmlFor={htmlFor} className="w-20 shrink-0 text-muted-foreground">
       {name}
     </label>
-    <div className="flex w-full min-w-0 flex-1 flex-col gap-2">{children}</div>
+    <div className="flex min-w-0 flex-1 items-center">{children}</div>
   </div>
 )
 
@@ -38,7 +38,7 @@ function Threshold() {
   const [wrong, setWrong] = useState(false)
   if (!pool)
     return (
-      <span className="flex h-8 items-center">
+      <span>
         <None is={load === "loading" ? "loading" : "none"} />
       </span>
     )
@@ -64,7 +64,7 @@ function Threshold() {
   }
 
   return (
-    <form noValidate className="flex min-h-8 items-center gap-2" onSubmit={save}>
+    <form noValidate className="flex items-center gap-2" onSubmit={save}>
       <InputGroup data-slot="input-group" className="w-24">
         <InputGroupInput
           id="threshold"
@@ -100,10 +100,19 @@ export const SettingsPage = memo(function SettingsPage() {
     <>
       <TopBar icon={SettingsIcon} name="设置与文档" />
       <ScrollArea className="min-h-0 flex-1" data-layout-scroll>
-        <div className="mx-auto flex max-w-3xl flex-col gap-4 p-page">
-          <Block name="账号池">
+        <div className="grid gap-4 p-page lg:grid-cols-2">
+          <Block name="网关">
             <Row name="换号阈值" htmlFor="threshold">
               <Threshold />
+            </Row>
+            <Row name="网关地址">
+              <CommandLine actionId="settings.server">{location.origin}</CommandLine>
+            </Row>
+            <Row name="安装客户端">
+              <CommandLine actionId="settings.install">{INSTALL}</CommandLine>
+            </Row>
+            <Row name="启动">
+              <CommandLine actionId="settings.remote-agy">agy</CommandLine>
             </Row>
           </Block>
           <Block name="本机接入">
@@ -111,33 +120,26 @@ export const SettingsPage = memo(function SettingsPage() {
               <CommandLine actionId="settings.proxy">{PROXY}</CommandLine>
             </Row>
             <Row name="CA 证书">
-              <div className="flex">
-                <Button
-                  variant="outline"
-                  nativeButton={false}
-                  data-action-id="settings.ca"
-                  render={<a href="/ca.pem" download />}
-                >
-                  <DownloadIcon />
-                  下载
-                </Button>
-              </div>
+              <Button
+                variant="outline"
+                nativeButton={false}
+                data-action-id="settings.ca"
+                render={<a href="/ca.pem" download />}
+              >
+                <DownloadIcon />
+                下载
+              </Button>
             </Row>
-            <Row name="命令">
+            <Row name="信任证书">
               <CommandLine actionId="settings.trust">agy-rotate ca trust</CommandLine>
+            </Row>
+            <Row name="启动">
               <CommandLine actionId="settings.agy">agy</CommandLine>
+            </Row>
+            <Row name="启动 ACP">
               <CommandLine actionId="settings.acp">
                 {`agy acp --cloud_code_endpoint ${PROXY}`}
               </CommandLine>
-            </Row>
-          </Block>
-          <Block name="远程接入">
-            <Row name="网关地址">
-              <CommandLine actionId="settings.server">{location.origin}</CommandLine>
-            </Row>
-            <Row name="命令">
-              <CommandLine actionId="settings.install">{INSTALL}</CommandLine>
-              <CommandLine actionId="settings.remote-agy">agy</CommandLine>
             </Row>
           </Block>
         </div>

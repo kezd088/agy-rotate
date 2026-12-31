@@ -167,9 +167,10 @@ function Current({ pool, load, now }: { pool: PoolState | null; load: Load; now:
                   {account ? (
                     <>
                       <Face seed={account.email} />
-                      <Clip full={account.note ? `${account.note} · ${account.email}` : undefined}>
-                        {labelOf(account)}
-                      </Clip>
+                      <Clip>{labelOf(account)}</Clip>
+                      {account.note && (
+                        <Clip className="shrink-[4] text-muted-foreground">{account.email}</Clip>
+                      )}
                     </>
                   ) : email ? (
                     <Clip>{email}</Clip>
@@ -178,14 +179,6 @@ function Current({ pool, load, now }: { pool: PoolState | null; load: Load; now:
                   )}
                 </span>
               </button>
-              {account?.note && (
-                <div className={ROW}>
-                  <span className="shrink-0 text-muted-foreground">邮箱</span>
-                  <span data-user-content className="ml-auto min-w-0">
-                    <Clip>{account.email}</Clip>
-                  </span>
-                </div>
-              )}
               {WINDOWS.map((window) => (
                 <div key={window.id} className={ROW}>
                   <span className="text-muted-foreground">{window.name}</span>
@@ -310,7 +303,7 @@ function Events({ pool, load, now }: { pool: PoolState | null; load: Load; now: 
                   <span className="w-20 shrink-0">
                     <Tag tone={kindOf(event.kind).tone}>{kindOf(event.kind).name}</Tag>
                   </span>
-                  <span data-user-content className="min-w-0 flex-1 text-foreground">
+                  <span data-user-content data-content className="min-w-0 flex-1 text-foreground">
                     <Clip>{event.detail || "—"}</Clip>
                   </span>
                   <span data-user-content className="w-56 min-w-0 shrink-0 max-lg:hidden">

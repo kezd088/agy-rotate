@@ -49,10 +49,12 @@ const modelOf = (m: { model: string }) => m.model || "未知模型"
 const Spend = ({ of }: { of: Counts }) => (
   <Hint
     tip={`输入 ${count(of.promptTokens)} · 输出 ${count(of.completionTokens)} · 合计 ${count(of.totalTokens)} tokens`}
-    render={<span className="grid w-full grid-cols-2 gap-2 text-right tabular-nums" />}
+    render={<span className="flex gap-2 tabular-nums" />}
   >
-    <Num>{count(of.requests)}</Num>
-    <span className="text-muted-foreground">
+    <span className="w-14 text-right">
+      <Num>{count(of.requests)}</Num>
+    </span>
+    <span className="w-11 text-right text-muted-foreground">
       <Num>{short(of.totalTokens)}</Num>
     </span>
   </Hint>
@@ -63,14 +65,11 @@ const columnsOf = (now: number): Column<KeyUsage>[] => [
     id: "name",
     name: "名称",
     icon: KeyIcon,
-    size: 184,
+    size: 176,
     sort: labelOf,
     cell: (k) => (
       <span data-user-content>
-        <Pair>
-          <Clip className={k.active ? "text-foreground" : "text-muted-foreground"}>{labelOf(k)}</Clip>
-          {!k.active && <Tag tone="neutral">已移除</Tag>}
-        </Pair>
+        <Clip className={k.active ? "text-foreground" : "text-muted-foreground"}>{labelOf(k)}</Clip>
       </span>
     ),
     bone: <Bone.Text className="w-24" />,
@@ -79,12 +78,16 @@ const columnsOf = (now: number): Column<KeyUsage>[] => [
     id: "key",
     name: "Key",
     icon: TerminalIcon,
-    size: 136,
-    cell: (k) => (
-      <span className="block min-w-0 font-mono text-xs">
-        <Clip>{k.key}</Clip>
-      </span>
-    ),
+    size: 120,
+    // 已移除的，后端把名字也填在这里，不重写一遍
+    cell: (k) =>
+      k.active ? (
+        <span className="block min-w-0 font-mono text-xs">
+          <Clip>{k.key}</Clip>
+        </span>
+      ) : (
+        <None />
+      ),
     bone: <Bone.Text className="w-20" />,
   },
   ...PERIODS.map(
@@ -92,7 +95,7 @@ const columnsOf = (now: number): Column<KeyUsage>[] => [
       id,
       name,
       icon: id === "total" ? ChartIcon : CalendarIcon,
-      size: 144,
+      size: 136,
       sort: (k) => k[id].requests,
       sum: { hows: ["合计", "最大"], of: (k) => k[id].requests },
       cell: (k) => <Spend of={k[id]} />,
@@ -103,7 +106,7 @@ const columnsOf = (now: number): Column<KeyUsage>[] => [
     id: "errors",
     name: "7d 错误",
     icon: AlertIcon,
-    size: 100,
+    size: 104,
     sort: (k) => k.week.errors,
     text: (k) => count(k.week.errors),
     sum: { hows: ["合计", "最大"], of: (k) => k.week.errors },
@@ -116,7 +119,7 @@ const columnsOf = (now: number): Column<KeyUsage>[] => [
     id: "models",
     name: "主要模型",
     icon: LayersIcon,
-    size: 184,
+    size: 160,
     sort: (k) => k.models[0] && modelOf(k.models[0]),
     cell: (k) =>
       k.models.length ? (
@@ -139,7 +142,7 @@ const columnsOf = (now: number): Column<KeyUsage>[] => [
     id: "used",
     name: "最近使用",
     icon: ClockIcon,
-    size: 100,
+    size: 108,
     sort: (k) => timeOf(k.lastUsedAt),
     cell: (k) => {
       const at = timeOf(k.lastUsedAt)

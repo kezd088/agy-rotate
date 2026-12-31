@@ -56,6 +56,7 @@ export function AccountDrawer({
   const busy = useBusy()
   return (
     <Drawer
+      wide
       trail="账号池"
       of={useAway() ? null : account}
       among={among}

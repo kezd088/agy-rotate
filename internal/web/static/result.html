@@ -1,24 +1,42 @@
 <!doctype html>
 <html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{if .Error}}添加账号失败{{else}}账号已添加{{end}} · agy-rotate</title>
-<link rel="icon" href="data:,">
-<link rel="stylesheet" href="/static/style.css">
-</head>
-<body class="result-page">
-<main class="panel result">
-{{if .Error}}
-  <h1 class="bad-text">添加账号失败</h1>
-  <p>{{.Error}}</p>
-{{else}}
-  <h1 class="ok-text">账号已添加</h1>
-  <p><strong>{{.Email}}</strong> 已加入账号池，状态：{{.Status}}。</p>
-  {{with .Detail}}<p class="muted">{{.}}</p>{{end}}
-{{end}}
-  <p class="muted">可以关闭这个页面，回到看板查看。</p>
-  <p><a href="/">打开看板</a></p>
-</main>
-</body>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>{{if .Error}}添加账号失败{{else}}账号已添加{{end}} · agy-rotate</title>
+    <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+    <script src="/static/theme.js"></script>
+    <script type="module" crossorigin src="/static/assets/c-fonts-CpHl0BQB.js"></script>
+    <link rel="stylesheet" crossorigin href="/static/assets/a-fonts-YIbIYuZo.css">
+  </head>
+  <body>
+    <main class="grid min-h-svh place-items-center p-page">
+      <section class="flex w-full max-w-90 flex-col gap-4 rounded-xl border bg-card p-4 text-secondary-foreground">
+        {{if .Error}}
+        <h1 class="text-lg text-destructive">添加账号失败</h1>
+        <p class="break-words" data-content>{{.Error}}</p>
+        {{else}}
+        <h1 class="text-lg text-success">账号已添加</h1>
+        <dl class="flex flex-col gap-2" data-user-content>
+          <div class="flex gap-4">
+            <dt class="w-10 shrink-0 text-muted-foreground">账号</dt>
+            <dd class="min-w-0 break-all text-foreground">{{.Email}}</dd>
+          </div>
+          <div class="flex gap-4">
+            <dt class="w-10 shrink-0 text-muted-foreground">状态</dt>
+            <dd class="min-w-0">{{.Status}}</dd>
+          </div>
+          {{with .Detail}}
+          <div class="flex gap-4">
+            <dt class="w-10 shrink-0 text-muted-foreground">详情</dt>
+            <dd class="min-w-0 break-words" data-content>{{.}}</dd>
+          </div>
+          {{end}}
+        </dl>
+        {{end}}
+        <a class="w-fit text-link underline-offset-3 hover:underline" data-action-id="result.home" href="/">打开管理台</a>
+      </section>
+    </main>
+  </body>
 </html>

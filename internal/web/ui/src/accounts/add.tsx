@@ -84,8 +84,15 @@ function AskForm({ onLogin }: { onLogin: (login: Login) => void }) {
 const LinkKeys = ({ url }: { url: string }) => (
   <Field>
     <div className="flex h-5 items-center pr-8">
-      <span className="text-foreground">Google 授权</span>
+      <FieldLabel htmlFor="add-link">授权链接</FieldLabel>
     </div>
+    <Input
+      id="add-link"
+      readOnly
+      value={url}
+      className="font-mono"
+      onFocus={(e) => e.target.select()}
+    />
     <div className="flex gap-2">
       <Button
         type="button"

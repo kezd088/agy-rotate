@@ -41,7 +41,7 @@ const columnsOf = (now: number): Column<PoolEvent>[] => [
     icon: HistoryIcon,
     size: 480,
     cell: (e) => (
-      <span data-user-content className="block min-w-0">
+      <span data-user-content data-content className="block min-w-0">
         <Clip className="text-foreground">{e.detail || "—"}</Clip>
       </span>
     ),
@@ -195,9 +195,7 @@ export const EventsPage = memo(function EventsPage() {
       >
         {(e) => (
           <div data-user-content>
-            <DrawerHead mark={null} name={kindOf(e.kind).name} sub={fullTime(Date.parse(e.time))}>
-              <Tag tone={kindOf(e.kind).tone}>{kindOf(e.kind).name}</Tag>
-            </DrawerHead>
+            <DrawerHead mark={null} name={kindOf(e.kind).name} sub={fullTime(Date.parse(e.time))} />
             <Section name="内容">
               <p data-content className="break-words">
                 {e.detail || "—"}

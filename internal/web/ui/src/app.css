@@ -6,6 +6,19 @@
 @source "../login.html";
 @source "../result.html";
 
+/* shadcn init 本来会写进来的一段，KIT 的主题照它有来写 */
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+  html {
+    @apply font-sans;
+  }
+}
+
 .base-ui-disable-scrollbar {
   scrollbar-width: none;
 }

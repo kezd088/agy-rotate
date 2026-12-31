@@ -308,7 +308,7 @@ export function Shell({ page, children }: { page: Page; children: ReactNode }) {
               data-slot="sidebar-brand"
               className="grid size-5 shrink-0 place-content-center"
             >
-              <BrandMark className="size-5 scale-125" />
+              <BrandMark className="size-4" />
             </span>
             <a
               href={hrefOf("overview")}

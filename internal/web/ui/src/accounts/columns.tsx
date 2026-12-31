@@ -1,8 +1,7 @@
 import type { Account, Group } from "@/api"
-import { CurrentTags, StatusTag, VerifyKey } from "@/accounts/tags"
+import { CurrentTag, StatusTag, VerifyKey } from "@/accounts/tags"
 import {
   ActivityIcon,
-  AlertIcon,
   ChartIcon,
   ClockIcon,
   HourglassIcon,
@@ -10,12 +9,12 @@ import {
   UserIcon,
 } from "@/components/kit/icons"
 import type { Column } from "@/components/kit/table"
-import { Ago, Bone, Clip, Face, Figure, None, Pair, count } from "@/components/kit/values"
+import { Ago, Bone, Clip, Face, Figure, Hint, None, Pair, count } from "@/components/kit/values"
 import { GROUPS, WINDOWS, isUsable, labelOf, quotaOf, statusOf, timeOf } from "@/pool"
 import { QuotaLeft } from "@/quota"
 
 /** 表窄了先藏谁：藏掉的抽屉里都有 */
-export const YIELDS = ["email", "checked", "errors", "requests"]
+export const YIELDS = ["email", "checked", "requests"]
 
 const quotaColumn = (
   group: Group,
@@ -46,7 +45,7 @@ export const columnsOf = (now: number, threshold: number): Column<Account>[] => 
     id: "name",
     name: "账号",
     icon: UserIcon,
-    size: 232,
+    size: 224,
     sort: labelOf,
     cell: (a) => (
       <span data-slot="pair" data-wide data-user-content>
@@ -58,7 +57,7 @@ export const columnsOf = (now: number, threshold: number): Column<Account>[] => 
           >
             {labelOf(a)}
           </Clip>
-          <CurrentTags a={a} />
+          <CurrentTag a={a} />
         </Pair>
       </span>
     ),
@@ -68,7 +67,7 @@ export const columnsOf = (now: number, threshold: number): Column<Account>[] => 
     id: "status",
     name: "状态",
     icon: ActivityIcon,
-    size: 132,
+    size: 120,
     // 能用的排前面，其余照状态的名字挨在一起
     sort: (a) => (isUsable(a) ? "0" : a.enabled ? `1${statusOf(a.status).name}` : "2"),
     cell: (a) => (
@@ -88,24 +87,24 @@ export const columnsOf = (now: number, threshold: number): Column<Account>[] => 
     id: "requests",
     name: "24h 请求",
     icon: ChartIcon,
-    size: 104,
+    size: 128,
     sort: (a) => a.requests24h?.total ?? 0,
-    text: (a) => count(a.requests24h?.total ?? 0),
     sum: { hows: ["合计", "平均", "最大"], of: (a) => a.requests24h?.total ?? 0 },
-    cell: (a) => <Figure>{count(a.requests24h?.total ?? 0)}</Figure>,
-    bone: <Bone.Count />,
-  },
-  {
-    id: "errors",
-    name: "24h 错误",
-    icon: AlertIcon,
-    size: 104,
-    sort: (a) => a.requests24h?.errors ?? 0,
-    text: (a) => count(a.requests24h?.errors ?? 0),
-    sum: { hows: ["合计", "最大"], of: (a) => a.requests24h?.errors ?? 0 },
+    // 右边红的是其中失败的，没有就空着
     cell: (a) => {
-      const errors = a.requests24h?.errors ?? 0
-      return <Figure level={errors ? "over" : undefined}>{count(errors)}</Figure>
+      const { total, errors } = a.requests24h ?? { total: 0, errors: 0 }
+      return (
+        <Pair>
+          <span className="w-12 text-right">
+            <Figure>{count(total)}</Figure>
+          </span>
+          {errors > 0 && (
+            <Hint tip={`${count(errors)} 次错误`} render={<span className="text-destructive" />}>
+              <Figure level="over">{count(errors)}</Figure>
+            </Hint>
+          )}
+        </Pair>
+      )
     },
     bone: <Bone.Count />,
   },

@@ -6,6 +6,7 @@ import { AddDialog } from "@/accounts/add"
 import { YIELDS, columnsOf } from "@/accounts/columns"
 import { AccountDrawer } from "@/accounts/drawer"
 import {
+  AlertIcon,
   PlayIcon,
   PlusIcon,
   RefreshIcon,
@@ -15,7 +16,7 @@ import {
 } from "@/components/kit/icons"
 import { inOrder, type Sorting } from "@/components/kit/sort-key"
 import { DataTable, NONE_PICKED, type Picked } from "@/components/kit/table"
-import { FilterPick, TopBar } from "@/components/kit/topbar"
+import { FilterPick, FilterToggle, TopBar } from "@/components/kit/topbar"
 import { Tag } from "@/components/kit/values"
 import { Button } from "@/components/ui/button"
 import { RemoveDialog } from "@/confirm"
@@ -39,8 +40,8 @@ const QUOTAS = GROUPS.flatMap(({ id, name }) => [
   { value: `${id}:over`, label: `${name} 用尽` },
 ])
 
-type Filter = { range: Range; query: string; status: string[]; quota: string[] }
-const NO_FILTER: Filter = { range: "all", query: "", status: [], quota: [] }
+type Filter = { range: Range; query: string; status: string[]; quota: string[]; failed: boolean }
+const NO_FILTER: Filter = { range: "all", query: "", status: [], quota: [], failed: false }
 
 const idOf = (a: Account) => a.email
 const NOBODY: Account[] = []
@@ -84,7 +85,9 @@ export const AccountsPage = memo(function AccountsPage() {
         !`${a.email} ${a.note ?? ""} ${statusOf(a.status).name}`.toLowerCase().includes(words)
       )
         return false
-      if (filter.status.length && !filter.status.includes(a.status)) return false
+      if (filter.failed && !a.requests24h?.errors) return false
+      // 禁用了的算「已禁用」，不算它原来的状态，和总览的数、表里第一枚签一样
+      if (filter.status.length && !(a.enabled && filter.status.includes(a.status))) return false
       return (
         !filter.quota.length ||
         filter.quota.some((one) => {
@@ -94,7 +97,7 @@ export const AccountsPage = memo(function AccountsPage() {
         })
       )
     })
-  }, [accounts, filter.query, filter.status, filter.quota, now, threshold])
+  }, [accounts, filter.query, filter.status, filter.quota, filter.failed, now, threshold])
   // 没点列名排序时，能用的在前
   const rows = useMemo(() => {
     const here = found.filter((a) => inRange(a, filter.range))
@@ -161,6 +164,16 @@ export const AccountsPage = memo(function AccountsPage() {
             value={filter.quota}
             onChange={(quota) => setFilter({ ...filter, quota })}
             options={QUOTAS}
+            disabled={!pool}
+          />,
+          <FilterToggle
+            key="failed"
+            actionId="filter-failed"
+            name="24h 有错误"
+            icon={AlertIcon}
+            tone="destructive"
+            value={filter.failed}
+            onChange={(failed) => setFilter({ ...filter, failed })}
             disabled={!pool}
           />,
         ]}

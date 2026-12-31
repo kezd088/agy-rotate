@@ -29,6 +29,7 @@ const VIEWS = {
   events: EventsPage,
   settings: SettingsPage,
 } satisfies Record<Page, unknown>
+const PAGES = Object.keys(VIEWS) as Page[]
 
 function App() {
   usePolling()
@@ -42,7 +43,7 @@ function App() {
   }, [page])
   return (
     <Shell page={page}>
-      <Stage page={shown} warm={WARM}>
+      <Stage page={shown} pages={PAGES} warm={WARM}>
         {(name) => {
           const View = VIEWS[name]
           return <View />

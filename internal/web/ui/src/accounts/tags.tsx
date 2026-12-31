@@ -43,6 +43,16 @@ export function VerifyKey({ a }: { a: Account }) {
   )
 }
 
+/** 表里的名字后面放不下两枚：两组都是它写「当前」，只有一组写那一组 */
+export const CurrentTag = ({ a }: { a: Account }) =>
+  a.currentFor?.length ? (
+    <span className="shrink-0">
+      <Tag tone={a.currentFor.length > 1 ? "cyan" : groupTone(a.currentFor[0])}>
+        {a.currentFor.length > 1 ? "当前" : groupName(a.currentFor[0])}
+      </Tag>
+    </span>
+  ) : null
+
 /** 正在当哪几组的当前号 */
 export const CurrentTags = ({ a }: { a: Account }) =>
   a.currentFor?.length ? (
