@@ -42,7 +42,7 @@ const (
 type Config struct {
 	Ctl          model.Controller
 	OAuth        model.OAuthFlow
-	PublicURL    string        // 浏览器访问看板的地址，例如 http://127.0.0.1:18120；OAuth redirect_uri = PublicURL + "/oauth-callback"
+	PublicURL    string        // 浏览器访问看板的地址，例如 http://127.0.0.1:18120；本机地址时 OAuth redirect_uri = PublicURL + "/oauth-callback"，别的域名见 loginRedirectURI
 	CAPEM        []byte        // 本地 CA 证书，供 /ca.pem 下载
 	ProxyAddr    string        // 例如 127.0.0.1:18121，仅用于页面上的接入说明
 	AllowedHosts []string      // Host 头白名单，默认由 PublicURL 推出 + localhost/127.0.0.1 同端口
@@ -84,7 +84,7 @@ func newServer(cfg Config) *server {
 		cfg:         cfg,
 		log:         log,
 		hosts:       make(map[string]bool, len(hosts)),
-		redirectURI: strings.TrimRight(cfg.PublicURL, "/") + "/oauth-callback",
+		redirectURI: loginRedirectURI(cfg.PublicURL),
 		now:         time.Now,
 		logins:      map[string]*loginSession{},
 	}
@@ -92,6 +92,18 @@ func newServer(cfg Config) *server {
 		s.hosts[strings.ToLower(h)] = true
 	}
 	return s
+}
+
+// loginRedirectURI 选添加账号用的回调地址：看板在本机时 Google 接受它自己的地址，能自动回调；
+// 部署在别的域名上时改用官方授权码页面。
+func loginRedirectURI(publicURL string) string {
+	if u, err := url.Parse(publicURL); err == nil {
+		host := u.Hostname()
+		if ip := net.ParseIP(host); host != "" && host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+			return codePageURI
+		}
+	}
+	return strings.TrimRight(publicURL, "/") + "/oauth-callback"
 }
 
 // defaultHosts 由 PublicURL 推出 Host 白名单：PublicURL 自身的 host，加上同端口的 localhost 和 127.0.0.1。
@@ -176,6 +188,7 @@ func (s *server) routes() http.Handler {
 	mutate("POST /api/settings", s.setSettings)
 	mutate("POST /api/import", s.importAccounts)
 	mutate("POST /api/login", s.startLogin)
+	mutate("POST /api/login/{state}/code", s.submitLoginCode)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()

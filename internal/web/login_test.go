@@ -1,6 +1,7 @@
 package web
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -20,11 +21,17 @@ func (e *testEnv) startLogin(t *testing.T, body string) (state, authURL string) 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/login：%d %s", rec.Code, rec.Body.String())
 	}
-	got := decode[map[string]string](t, rec)
-	if got["state"] == "" || got["url"] == "" {
-		t.Fatalf("响应 %v", got)
+	got := decode[struct {
+		State, URL string
+		Manual     bool
+	}](t, rec)
+	if got.State == "" || got.URL == "" {
+		t.Fatalf("响应 %+v", got)
 	}
-	return got["state"], got["url"]
+	if want := e.srv.redirectURI == codePageURI; got.Manual != want {
+		t.Fatalf("manual=%v，应为 %v", got.Manual, want)
+	}
+	return got.State, got.URL
 }
 
 func (e *testEnv) loginStatus(t *testing.T, state string) (int, loginStatus) {
@@ -262,5 +269,97 @@ func TestLoginOverHTTP(t *testing.T) {
 		if strings.Contains(page, secret) || strings.Contains(status, secret) {
 			t.Fatalf("响应泄露了 %q", secret)
 		}
+	}
+}
+
+// 部署在自己的域名上时，Google 不认它的回调地址，改走官方授权码页面。
+func newManualEnv(t *testing.T) *testEnv {
+	return newEnv(t, func(cfg *Config) {
+		cfg.PublicURL = "https://pool.example.com"
+		cfg.AllowedHosts = []string{testHost}
+	})
+}
+
+func TestLoginRedirectURI(t *testing.T) {
+	for publicURL, want := range map[string]string{
+		"http://127.0.0.1:18120":    "http://127.0.0.1:18120/oauth-callback",
+		"http://localhost:18120/":   "http://localhost:18120/oauth-callback",
+		"http://[::1]:18120":        "http://[::1]:18120/oauth-callback",
+		"https://pool.example.com":  codePageURI,
+		"http://192.168.1.20:18120": codePageURI,
+	} {
+		if got := loginRedirectURI(publicURL); got != want {
+			t.Errorf("%s → %s，应为 %s", publicURL, got, want)
+		}
+	}
+}
+
+func TestLoginByPastedCode(t *testing.T) {
+	e := newManualEnv(t)
+	state, _ := e.startLogin(t, `{"note":"号主自己登"}`)
+	verifier := e.oauth.authArgs[1]
+	target := "/api/login/" + url.PathEscape(state) + "/code"
+
+	if rec := e.do("POST", target, `{"code":"4/abc"}`, false); rec.Code != http.StatusForbidden {
+		t.Fatalf("不带 CSRF 头：%d", rec.Code)
+	}
+	if rec := e.do("POST", target, `{"code":"  "}`, true); rec.Code != http.StatusBadRequest {
+		t.Fatalf("空授权码：%d", rec.Code)
+	}
+	if rec := e.do("POST", target, `{"code":"https://antigravity.google/oauth-callback?code=4/abc&state=other"}`, true); rec.Code != http.StatusBadRequest {
+		t.Fatalf("别的链接的授权码：%d", rec.Code)
+	}
+	if e.oauth.exchanges != 0 {
+		t.Fatal("无效输入不该去换令牌")
+	}
+
+	// 贴错了可以改了重贴，不用重新授权。
+	e.oauth.err = errors.New("invalid_grant")
+	if rec := e.do("POST", target, `{"code":"4/typo"}`, true); rec.Code != http.StatusBadGateway {
+		t.Fatalf("换令牌失败：%d %s", rec.Code, rec.Body.String())
+	}
+	e.oauth.err = nil
+	rec := e.do("POST", target, `{"code":" https://antigravity.google/oauth-callback?code=4%2Fabc&state=`+url.QueryEscape(state)+` "}`, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("提交授权码：%d %s", rec.Code, rec.Body.String())
+	}
+	if st := decode[loginStatus](t, rec); !st.Done || st.Account == nil || st.Account.Email != "new@example.com" {
+		t.Fatalf("响应 %+v", st)
+	}
+	if ex := e.oauth.exchangeArg; ex[0] != "4/abc" || ex[1] != verifier || ex[2] != codePageURI {
+		t.Fatalf("Exchange 参数 %q", ex)
+	}
+	if e.ctl.addNote != "号主自己登" {
+		t.Fatalf("备注 %q", e.ctl.addNote)
+	}
+	if rec := e.do("POST", target, `{"code":"4/abc"}`, true); rec.Code != http.StatusNotFound {
+		t.Fatalf("成功后重复提交：%d", rec.Code)
+	}
+}
+
+// 本机自动回调的会话不接受贴码。
+func TestLoginCodeRejectedForAutoCallback(t *testing.T) {
+	e := newEnv(t, nil)
+	state, _ := e.startLogin(t, `{}`)
+	if rec := e.do("POST", "/api/login/"+url.PathEscape(state)+"/code", `{"code":"4/abc"}`, true); rec.Code != http.StatusNotFound {
+		t.Fatalf("状态码 %d", rec.Code)
+	}
+	if rec := e.callback("state=" + url.QueryEscape(state) + "&code=4%2Fabc"); rec.Code != http.StatusOK {
+		t.Fatalf("自动回调应仍可用：%d", rec.Code)
+	}
+}
+
+// 贴码会话只能由登录后的看板提交：state 在发出去的链接里，公开的回调入口不能替它完成。
+func TestCallbackRejectsManualSession(t *testing.T) {
+	e := newManualEnv(t)
+	state, _ := e.startLogin(t, `{}`)
+	if rec := e.callback("state=" + url.QueryEscape(state) + "&code=4%2Fabc"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("回调状态码 %d", rec.Code)
+	}
+	if e.oauth.exchanges != 0 {
+		t.Fatal("回调入口替贴码会话换了令牌")
+	}
+	if rec := e.do("POST", "/api/login/"+url.PathEscape(state)+"/code", `{"code":"4/abc"}`, true); rec.Code != http.StatusOK {
+		t.Fatalf("看板贴码应仍可用：%d", rec.Code)
 	}
 }
