@@ -108,8 +108,8 @@ function useEsc(last?: () => void) {
   }, [])
 }
 
-/** 指针在窄条上停这么久才探出 */
-const PEEK_AFTER = 500
+/** 指针一到窄条就探出，不等（本人 12-31，KIT 原件是停 500）。留一个 0 的定时，给头和明暗键先拦下的机会 */
+const PEEK_AFTER = 0
 
 /** 窄条的探出。out 是正在收回，动效和探出一样；平时是 undefined */
 function usePeek(collapsed: boolean) {
@@ -169,8 +169,8 @@ function NavItem({ page, here, count }: { page: Page; here: boolean; count?: Rea
   const Icon = PAGE_ICON[page]
   return (
     <SidebarMenuItem>
+      {/* 一碰就探出、名字就在里面，不再另弹提示（本人 12-31） */}
       <SidebarMenuButton
-        tooltip={PAGE_NAME[page]}
         data-action-id={`nav.${page}`}
         isActive={here}
         aria-current={here ? "page" : undefined}

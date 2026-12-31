@@ -161,7 +161,13 @@ export const EditKey = ({
     submit="保存"
     was={{ name: of.name, group: of.group }}
     groups={groups}
-    onSave={(label) => api("POST", `/api/keys/${encodeURIComponent(of.keyId)}/label`, label)}
+    // 只交改过的那项，别处刚改的另一项不盖掉
+    onSave={({ name, group }) =>
+      api("POST", `/api/keys/${encodeURIComponent(of.keyId)}/label`, {
+        ...(name !== of.name && { name }),
+        ...(group !== of.group && { group }),
+      })
+    }
     onDone={onClose}
   />
 )

@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/riba2534/agy-rotate/internal/model"
@@ -11,7 +12,7 @@ import (
 type KeyAdmin interface {
 	Secrets() map[string]string
 	Create(ctx context.Context, name, group string) (model.APIKey, error)
-	SetLabel(ctx context.Context, id, name, group string) error
+	SetLabel(ctx context.Context, id string, name, group *string) error
 	SetGroup(ctx context.Context, ids []string, group string) error
 	RenameGroup(ctx context.Context, from, to string) error
 	SetEnabled(ctx context.Context, id string, enabled bool) error
@@ -43,11 +44,14 @@ func (s *server) createKey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) setKeyLabel(w http.ResponseWriter, r *http.Request) {
-	var body keyLabelBody
+	var body struct {
+		Name  *string `json:"name"`
+		Group *string `json:"group"`
+	}
 	if !decodeJSON(w, r, maxBody, &body) {
 		return
 	}
-	s.reply(w, r, nil, s.cfg.Keys.SetLabel(r.Context(), r.PathValue("id"), body.Name, body.Group))
+	s.replyKey(w, r, s.cfg.Keys.SetLabel(r.Context(), r.PathValue("id"), body.Name, body.Group))
 }
 
 func (s *server) setKeysGroup(w http.ResponseWriter, r *http.Request) {
@@ -58,7 +62,7 @@ func (s *server) setKeysGroup(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, maxBody, &body) {
 		return
 	}
-	s.reply(w, r, nil, s.cfg.Keys.SetGroup(r.Context(), body.IDs, body.Group))
+	s.replyKey(w, r, s.cfg.Keys.SetGroup(r.Context(), body.IDs, body.Group))
 }
 
 func (s *server) renameKeyGroup(w http.ResponseWriter, r *http.Request) {
@@ -87,13 +91,22 @@ func (s *server) setKeyEnabled(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		s.log.Info("web: 调用方 Key 已改启停", "id", r.PathValue("id"), "enabled", *body.Enabled)
 	}
-	s.reply(w, r, nil, err)
+	s.replyKey(w, r, err)
 }
 
 func (s *server) deleteKey(w http.ResponseWriter, r *http.Request) {
 	err := s.cfg.Keys.Delete(r.Context(), r.PathValue("id"))
 	if err == nil {
 		s.log.Info("web: 已删除调用方 Key", "id", r.PathValue("id"))
+	}
+	s.replyKey(w, r, err)
+}
+
+// replyKey 和 reply 一样，找不到时说的是 Key。
+func (s *server) replyKey(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, model.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "没有这把 Key，或它写在服务器配置里，网页上不能停用、删除")
+		return
 	}
 	s.reply(w, r, nil, err)
 }

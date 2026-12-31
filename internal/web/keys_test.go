@@ -75,8 +75,14 @@ func (f *fakeKeys) Create(_ context.Context, name, group string) (model.APIKey, 
 	return model.APIKey{ID: "k1", Key: "agy-full-secret"}, f.err
 }
 
-func (f *fakeKeys) SetLabel(_ context.Context, id, name, group string) error {
-	f.calls = append(f.calls, "label "+id+" "+name+" "+group)
+func (f *fakeKeys) SetLabel(_ context.Context, id string, name, group *string) error {
+	say := func(s *string) string {
+		if s == nil {
+			return "不动"
+		}
+		return *s
+	}
+	f.calls = append(f.calls, "label "+id+" "+say(name)+" "+say(group))
 	return f.err
 }
 
@@ -110,6 +116,7 @@ func TestKeyRoutes(t *testing.T) {
 	routes := []struct{ method, path, body, call string }{
 		{"POST", "/api/keys", `{"name":"测试","group":"甲/乙"}`, "create 测试 甲/乙"},
 		{"POST", "/api/keys/k1/label", `{"name":"新名","group":"丙"}`, "label k1 新名 丙"},
+		{"POST", "/api/keys/k1/label", `{"name":"新名"}`, "label k1 新名 不动"},
 		{"POST", "/api/key-groups/set", `{"ids":["k1","k2"],"group":"丙"}`, "set k1,k2 丙"},
 		{"POST", "/api/key-groups/rename", `{"from":"丙","to":"丁"}`, "group 丙 丁"},
 		{"POST", "/api/keys/k1/enabled", `{"enabled":false}`, "enabled k1 false"},
