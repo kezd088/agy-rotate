@@ -418,7 +418,7 @@ func TestSendKeepsUpstreamHost(t *testing.T) {
 			t.Fatal(err)
 		}
 		c := &call{p: p, r: &http.Request{Method: "POST", URL: u}, host: certs.DailyHost, upstream: upstream, header: http.Header{}}
-		resp, err := c.send(context.Background(), "tok", "")
+		resp, err := c.send(context.Background(), model.Lease{Email: "a@x", AccessToken: "tok"}, "tok")
 		if err != nil {
 			t.Errorf("%s：%v", raw, err)
 			continue

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/riba2534/agy-rotate/internal/model"
+	"github.com/riba2534/agy-rotate/internal/upstream"
 )
 
 var (
@@ -59,13 +60,13 @@ func (p *Pool) Pick(ctx context.Context, group model.Group, exclude []string) (m
 			} else {
 				_, why = p.eligible(email, group, skip, now)
 			}
-			var project string
+			var project, proxyURL string
 			if why == "" {
-				project = p.accounts[email].Project
+				project, proxyURL = p.accounts[email].Project, p.accounts[email].ProxyURL
 			}
 			p.mu.Unlock()
 			if why == "" {
-				return model.Lease{Email: email, AccessToken: tok, Project: project}, nil
+				return model.Lease{Email: email, AccessToken: tok, Project: project, ProxyURL: proxyURL}, nil
 			}
 			skip[email] = true
 			continue
@@ -87,6 +88,8 @@ func (p *Pool) blocked(email string, skip map[string]bool) string {
 		return "已不在池中"
 	case !a.Enabled:
 		return "已禁用"
+	case p.proxyErrs[email] != "":
+		return "代理连不上"
 	case a.Status != model.StatusActive:
 		return "状态不可用（" + statusText(a.Status) + "）"
 	case a.RefreshToken == "":
@@ -220,9 +223,9 @@ func (p *Pool) cachedToken(email string) (string, bool, error) {
 func (p *Pool) refreshToken(ctx context.Context, email string) (string, error) {
 	p.mu.Lock()
 	a, ok := p.accounts[email]
-	var rt string
+	var rt, proxyURL string
 	if ok {
-		rt = a.RefreshToken
+		rt, proxyURL = a.RefreshToken, a.ProxyURL
 	}
 	p.mu.Unlock()
 	if !ok {
@@ -231,9 +234,14 @@ func (p *Pool) refreshToken(ctx context.Context, email string) (string, error) {
 	if rt == "" {
 		return "", fmt.Errorf("%s 没有 refresh_token，需要重新授权", email)
 	}
-	tok, err := p.api.Refresh(ctx, rt)
+	// 刷新令牌也走这个账号自己的代理；代理连不上不动账号状态，只暂不轮换
+	tok, err := p.api.Refresh(model.WithExitProxy(ctx, proxyURL), rt)
 	if err != nil {
 		err = fmt.Errorf("刷新 %s 的令牌失败：%w", email, err)
+		if upstream.IsProxyError(err) {
+			p.noteProxyError(email, err)
+			return "", err
+		}
 		if st, ok := model.StatusForError(err); ok {
 			p.setStatus(email, st, model.PublicMessage(err), nil, anyVer, "err", err)
 		}
@@ -274,6 +282,13 @@ func (p *Pool) Report(ctx context.Context, at model.Attempt) bool {
 		}
 		return false
 	case at.Status == 0:
+		if at.ProxyErr {
+			msg := at.Err
+			if msg == "" {
+				msg = "代理连接失败"
+			}
+			p.noteProxyError(at.Email, errors.New(msg))
+		}
 		return true
 	case at.Group == "" && (at.Status == 429 || at.Status == 401):
 		// 非推理请求不消耗分组额度：不冷却、不查额度，只让代理这一次换号重试

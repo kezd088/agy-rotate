@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/riba2534/agy-rotate/internal/model"
+	"github.com/riba2534/agy-rotate/internal/upstream"
 )
 
 const (
@@ -28,6 +29,7 @@ type loginSession struct {
 	verifier string
 	redirect string // 换令牌时必须和授权链接里的一致
 	note     string
+	proxyURL string // 这次登录全程用的代理（换令牌、入池检查都走它），成功后存进账号
 	expires  time.Time
 	used     bool // 正在处理或已经处理过，同一个 state 不能再用
 	status   loginStatus
@@ -52,10 +54,16 @@ func (s *server) pruneLoginsLocked() {
 
 func (s *server) startLogin(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Hint string `json:"hint"`
-		Note string `json:"note"`
+		Hint     string `json:"hint"`
+		Note     string `json:"note"`
+		ProxyURL string `json:"proxyUrl"`
 	}
 	if !decodeJSON(w, r, maxBody, &body) {
+		return
+	}
+	proxyURL := strings.TrimSpace(body.ProxyURL)
+	if _, err := upstream.Dialer(proxyURL); err != nil {
+		writeError(w, http.StatusBadRequest, "代理地址格式不对："+err.Error())
 		return
 	}
 	state, verifier := randomString(24), randomString(32)
@@ -65,6 +73,7 @@ func (s *server) startLogin(w http.ResponseWriter, r *http.Request) {
 		verifier: verifier,
 		redirect: s.redirectURI,
 		note:     strings.TrimSpace(body.Note),
+		proxyURL: proxyURL,
 		expires:  s.now().Add(loginTTL),
 	}
 	s.loginMu.Unlock()
@@ -204,13 +213,19 @@ func (s *server) completeLogin(r *http.Request, sess loginSession, q url.Values)
 	// 授权码只能用一次：浏览器关掉回调页也要把流程走完。
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), loginTimeout)
 	defer cancel()
+	// 换令牌和入池的第一次检查都走这次登录选的代理，成功后代理随账号保存
+	ctx = model.WithExitProxy(ctx, sess.proxyURL)
 	tok, err := s.cfg.OAuth.Exchange(ctx, code, sess.verifier, sess.redirect)
 	if err != nil {
 		return model.AccountView{}, http.StatusBadGateway, fmt.Errorf("换取令牌失败：%w", err)
 	}
-	view, err := s.cfg.Ctl.AddAccount(ctx, tok, sess.note)
+	view, err := s.cfg.Ctl.AddAccount(ctx, tok, sess.note, sess.proxyURL)
 	if err != nil {
-		return model.AccountView{}, http.StatusInternalServerError, fmt.Errorf("加入账号池失败：%w", err)
+		status := http.StatusInternalServerError
+		if errors.Is(err, model.ErrInvalid) {
+			status = http.StatusBadRequest
+		}
+		return model.AccountView{}, status, fmt.Errorf("加入账号池失败：%w", err)
 	}
 	return view, http.StatusOK, nil
 }

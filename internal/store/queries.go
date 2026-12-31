@@ -13,7 +13,7 @@ import (
 )
 
 const accountCols = `email, refresh_token, access_token, access_expiry, project, tier_id, tier_name, paid_tier,
-	status, status_detail, validation_url, enabled, note, quota, checked_at, last_used_at, created_at, updated_at`
+	status, status_detail, validation_url, enabled, note, quota, checked_at, last_used_at, created_at, updated_at, proxy_url`
 
 func scanAccount(row interface{ Scan(...any) error }) (model.Account, error) {
 	var (
@@ -23,7 +23,7 @@ func scanAccount(row interface{ Scan(...any) error }) (model.Account, error) {
 	)
 	err := row.Scan(&a.Email, &a.RefreshToken, &a.AccessToken, &accessExpiry, &a.Project, &a.TierID, &a.TierName,
 		&a.PaidTier, &a.Status, &a.StatusDetail, &a.ValidationURL, &a.Enabled, &a.Note, &quota,
-		&checkedAt, &lastUsedAt, &created, &updated)
+		&checkedAt, &lastUsedAt, &created, &updated, &a.ProxyURL)
 	if err != nil {
 		return model.Account{}, err
 	}
@@ -96,10 +96,10 @@ func upsertAccount(ctx context.Context, db executor, a model.Account) error {
 		quota = string(b)
 	}
 	_, err := db.ExecContext(ctx, `REPLACE INTO accounts (`+accountCols+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.Email, a.RefreshToken, a.AccessToken, nanos(a.AccessExpiry), a.Project, a.TierID, a.TierName,
 		a.PaidTier, a.Status, a.StatusDetail, a.ValidationURL, a.Enabled, a.Note, quota,
-		nanos(a.CheckedAt), nanos(a.LastUsedAt), nanos(a.CreatedAt), nanos(a.UpdatedAt))
+		nanos(a.CheckedAt), nanos(a.LastUsedAt), nanos(a.CreatedAt), nanos(a.UpdatedAt), a.ProxyURL)
 	return err
 }
 

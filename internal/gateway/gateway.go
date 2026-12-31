@@ -63,6 +63,7 @@ type Config struct {
 	SessionIdle    time.Duration
 	PublicEnabled  bool
 	Dial           func(ctx context.Context, network, addr string) (net.Conn, error) // 转发和隧道连接上游用，默认直连
+	TransportFor   func(proxyURL string) (http.RoundTripper, error)                  // 按账号代理选独立出口连接池；为空时用全局出口
 	Log            *slog.Logger
 }
 
@@ -131,7 +132,7 @@ func New(cfg Config) (*Gateway, error) {
 		log:       cfg.Log,
 		dial:      cfg.Dial,
 		registrar: registrar,
-		proxy:     proxy.New(proxy.Config{Rotator: sessions, MaxTries: 12, Dial: cfg.Dial, Log: cfg.Log}),
+		proxy:     proxy.New(proxy.Config{Rotator: sessions, MaxTries: 12, Dial: cfg.Dial, TransportFor: cfg.TransportFor, Log: cfg.Log}),
 	}, nil
 }
 

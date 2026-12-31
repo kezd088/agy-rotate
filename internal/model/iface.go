@@ -107,8 +107,10 @@ type Controller interface {
 	SetCurrent(ctx context.Context, email string) error
 	SetEnabled(ctx context.Context, email string, enabled bool) error
 	RemoveAccount(ctx context.Context, email string) error
-	// AddAccount 用授权得到的令牌新增或更新账号，并同步做一次 Recheck。
-	AddAccount(ctx context.Context, tok OAuthToken, note string) (AccountView, error)
+	// AddAccount 用授权得到的令牌新增或更新账号，并同步做一次 Recheck。proxyURL 非空时绑定为该账号的出网代理。
+	AddAccount(ctx context.Context, tok OAuthToken, note, proxyURL string) (AccountView, error)
+	// SetProxy 设置或清除（空串）账号的出网代理。格式不对、代理已被别的账号占用时返回 ErrInvalid。
+	SetProxy(ctx context.Context, email, proxyURL string) error
 	// Import 批量新增或更新账号，Recheck 在后台进行。
 	Import(ctx context.Context, items []ImportItem) (ImportResult, error)
 	// SetThreshold 设置换号阈值，范围 [0, 0.9]。

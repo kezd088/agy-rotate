@@ -37,17 +37,21 @@ func (p *Pool) leaseToken(ctx context.Context, email string, group model.Group) 
 	if err != nil {
 		return model.Lease{}, err
 	}
-	project, err := p.leaseAccount(email, group, p.now())
+	project, proxyURL, err := p.leaseAccount(email, group, p.now())
 	if err != nil {
 		return model.Lease{}, err
 	}
-	return model.Lease{Email: email, AccessToken: token, Project: project}, nil
+	return model.Lease{Email: email, AccessToken: token, Project: project, ProxyURL: proxyURL}, nil
 }
 
-func (p *Pool) leaseAccount(email string, group model.Group, now time.Time) (string, error) {
+func (p *Pool) leaseAccount(email string, group model.Group, now time.Time) (string, string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.leasable(email, group, now)
+	project, err := p.leasable(email, group, now)
+	if err != nil {
+		return "", "", err
+	}
+	return project, p.accounts[email].ProxyURL, nil
 }
 
 // leasable 校验账号能否承接目标分组，返回它的 project；不看并发槽。调用方持有 p.mu。

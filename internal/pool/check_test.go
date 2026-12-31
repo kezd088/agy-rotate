@@ -247,7 +247,7 @@ func TestTOSSuspendedOnlyRestoredExplicitly(t *testing.T) {
 
 	e.p.setStatus("tos@x", model.StatusTOSSuspended, "", nil, anyVer)
 	tok := model.OAuthToken{Email: "tos@x", RefreshToken: rtPrefix + "tos@x", AccessToken: atPrefix + "tos@x#0", Expiry: t0.Add(time.Hour)}
-	if _, err := e.p.AddAccount(ctx, tok, ""); err != nil {
+	if _, err := e.p.AddAccount(ctx, tok, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	eq(t, "重新授权恢复", e.st.account(t, "tos@x").Status, model.StatusActive)
@@ -759,7 +759,7 @@ func TestRemoveAndReaddIgnoresInflightCheck(t *testing.T) {
 	}
 	addDone := make(chan error, 1)
 	go func() {
-		_, err := p.AddAccount(ctx, model.OAuthToken{Email: "a@x", RefreshToken: rtPrefix + "a@x#new"}, "")
+		_, err := p.AddAccount(ctx, model.OAuthToken{Email: "a@x", RefreshToken: rtPrefix + "a@x#new"}, "", "")
 		addDone <- err
 	}()
 	waitGate(t, newGate.entered, addDone)

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/riba2534/agy-rotate/internal/model"
+	"github.com/riba2534/agy-rotate/internal/upstream"
 )
 
 // checkMode 是检查的方式。
@@ -70,14 +71,17 @@ func (p *Pool) runCheck(ctx context.Context, email string, mode checkMode) error
 	load := mode != checkQuota || project == "" || a.Status != model.StatusActive && a.Status != model.StatusError
 	// 需要重新授权的号缓存的 access token 可能还没过期，强制刷新才能确认 refresh_token 是否可用
 	force := a.Status == model.StatusReauthRequired
+	proxyURL := a.ProxyURL
 	p.mu.Unlock()
 
 	tok, err := p.Token(ctx, email, force)
 	if err != nil {
 		return p.checkFailed(email, err, ver, seq)
 	}
+	// 检查和额度查询走账号自己的代理
+	pctx := model.WithExitProxy(ctx, proxyURL)
 	if load {
-		ca, err := p.api.LoadCodeAssist(ctx, tok)
+		ca, err := p.api.LoadCodeAssist(pctx, tok)
 		if err != nil {
 			return p.checkFailed(email, err, ver, seq)
 		}
@@ -105,10 +109,11 @@ func (p *Pool) runCheck(ctx context.Context, email string, mode checkMode) error
 	p.checkSeq++
 	seq = p.checkSeq
 	p.mu.Unlock()
-	q, err := p.api.QuotaSummary(ctx, tok, project)
+	q, err := p.api.QuotaSummary(pctx, tok, project)
 	if err != nil {
 		return p.checkFailed(email, err, ver, seq)
 	}
+	p.clearProxyError(email)
 	// Quota 只整体替换、不原地修改，State 和 Store 快照可以安全共享指针
 	p.setStatus(email, model.StatusActive, "", func(a *model.Account) {
 		a.ValidationURL = ""
@@ -128,6 +133,13 @@ func (p *Pool) checkFailed(email string, err error, ver, seq int64) error {
 		return err
 	}
 	msg := model.PublicMessage(err)
+	// 代理连不上单独记：不改账号状态、不累计检查失败次数，也不改启用开关
+	if upstream.IsProxyError(err) {
+		p.noteProxyError(email, err)
+		return err
+	}
+	// 已经连上 Google 了，说明代理是通的
+	p.clearProxyError(email)
 	if st, ok := model.StatusForError(err); ok {
 		p.setStatus(email, st, msg, nil, ver, "err", err)
 		return err
@@ -262,6 +274,12 @@ func (p *Pool) dueJobs(now time.Time) []job {
 	p.mu.Lock()
 	for _, a := range p.accounts {
 		if !a.Enabled || a.RefreshToken == "" {
+			continue
+		}
+		if p.proxyErrs[a.Email] != "" {
+			if now.Sub(a.CheckedAt) >= p.cfg.ProxyRecheckInterval {
+				jobs = append(jobs, job{a.Email, checkQuota})
+			}
 			continue
 		}
 		switch a.Status {

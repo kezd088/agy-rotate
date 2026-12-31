@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/riba2534/agy-rotate/internal/model"
+	"github.com/riba2534/agy-rotate/internal/upstream"
 )
 
 // State 返回看板需要的完整状态。
@@ -93,6 +94,7 @@ func (p *Pool) view(a *model.Account, counts map[string]model.RequestCount, now 
 		ValidationURL: a.ValidationURL, Enabled: a.Enabled, TierName: a.TierName, PaidTier: a.PaidTier,
 		Quota: a.Quota, CheckedAt: a.CheckedAt, LastUsedAt: a.LastUsedAt, Requests24h: counts[a.Email],
 		Inflight: p.loads[a.Email].infer, MaxConcurrent: p.cfg.AccountMaxConcurrent,
+		Proxy: model.ProxyLabel(a.ProxyURL), ProxyError: p.proxyErrs[a.Email],
 	}
 	for _, g := range model.Groups {
 		if c, ok := p.cooldowns[cdKey{a.Email, g}]; ok && c.Until.After(now) {
@@ -108,10 +110,11 @@ func (p *Pool) view(a *model.Account, counts map[string]model.RequestCount, now 
 // AddAccount 用授权得到的令牌新增或更新账号，同步做一次 Recheck。
 // 账号必须有付费订阅：试用版、免费号返回 ErrNotPaid，订阅查不到时返回错误，都不写入账号池。
 // Recheck 失败不算添加失败，结果体现在返回的状态里。
-func (p *Pool) AddAccount(ctx context.Context, tok model.OAuthToken, note string) (model.AccountView, error) {
+func (p *Pool) AddAccount(ctx context.Context, tok model.OAuthToken, note, proxyURL string) (model.AccountView, error) {
 	item := model.ImportItem{
 		Email: tok.Email, RefreshToken: tok.RefreshToken,
 		AccessToken: tok.AccessToken, AccessExpiry: tok.Expiry, Note: note,
+		ProxyURL: strings.TrimSpace(proxyURL),
 	}
 	if err := p.checkPaid(ctx, &item); err != nil {
 		return model.AccountView{}, err
@@ -146,6 +149,17 @@ func (p *Pool) AddAccount(ctx context.Context, tok model.OAuthToken, note string
 // Import 批量新增或更新账号。先按邮箱并发检查订阅，非付费 Pro 和检查失败的账号不导入，原因放在 Skipped 里；
 // 其余条目写入后立即返回，复查在后台并行进行，不会恢复 tos_suspended 的号。
 func (p *Pool) Import(ctx context.Context, items []model.ImportItem) (model.ImportResult, error) {
+	// 代理地址格式先在进网络检查前校验，错误地址整批退回而不是逐个记成跳过
+	for i := range items {
+		proxyURL := strings.TrimSpace(items[i].ProxyURL)
+		items[i].ProxyURL = proxyURL
+		if proxyURL == "" {
+			continue
+		}
+		if _, err := upstream.Dialer(proxyURL); err != nil {
+			return model.ImportResult{}, fmt.Errorf("%w：%s 的代理地址格式不对：%s", model.ErrInvalid, strings.ToLower(strings.TrimSpace(items[i].Email)), err)
+		}
+	}
 	kept, skipped := p.filterPaid(ctx, slices.Clone(items))
 	emails, res, err := p.upsert(ctx, kept)
 	res.Skipped = skipped
@@ -221,6 +235,16 @@ func (p *Pool) checkPaid(ctx context.Context, it *model.ImportItem) error {
 	if email == "" {
 		return nil
 	}
+	// 第一次订阅检查也走这个账号的代理：新账号用条目里的代理，已有账号没给代理时沿用原代理
+	proxyURL := strings.TrimSpace(it.ProxyURL)
+	if proxyURL == "" {
+		p.mu.Lock()
+		if a, ok := p.accounts[email]; ok {
+			proxyURL = a.ProxyURL
+		}
+		p.mu.Unlock()
+	}
+	ctx = model.WithExitProxy(ctx, proxyURL)
 	var at string
 	switch {
 	case it.AccessToken != "" && it.AccessExpiry.Sub(p.now()) > tokenMinTTL:
@@ -268,6 +292,13 @@ func (p *Pool) upsert(ctx context.Context, items []model.ImportItem) ([]string, 
 	defer p.persistMu.Unlock()
 	now := p.now()
 	p.mu.Lock()
+	oldProxy := map[string]string{}
+	for i := range items {
+		email := strings.ToLower(strings.TrimSpace(items[i].Email))
+		if a := p.accounts[email]; a != nil {
+			oldProxy[email] = a.ProxyURL
+		}
+	}
 	emails, batch, res, err := p.prepareImport(items, now)
 	p.mu.Unlock()
 	if err != nil {
@@ -276,16 +307,30 @@ func (p *Pool) upsert(ctx context.Context, items []model.ImportItem) ([]string, 
 	if err := p.st.UpsertAccounts(ctx, batch); err != nil {
 		return nil, model.ImportResult{}, err
 	}
+	var closeOld []string
+	closed := map[string]bool{}
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	for _, a := range batch {
 		if p.accounts[a.Email] == nil {
-			p.accounts[a.Email] = &a
+			aa := a
+			p.accounts[a.Email] = &aa
 		}
 	}
 	// 写库期间检查和请求回报可能改过已有账号，所以在原对象上只合并导入的字段，不用副本整体替换
 	for _, it := range items {
-		mergeImport(p.accounts[it.Email], it, now)
+		a := p.accounts[it.Email]
+		mergeImport(a, it, now)
+		if it.ProxyURL != "" {
+			delete(p.proxyErrs, it.Email)
+			if old := oldProxy[it.Email]; old != "" && old != it.ProxyURL && !closed[old] {
+				closed[old] = true
+				closeOld = append(closeOld, old)
+			}
+		}
+	}
+	p.mu.Unlock()
+	for _, old := range closeOld {
+		p.closeExit(old)
 	}
 	return emails, res, nil
 }
@@ -299,8 +344,14 @@ func (p *Pool) prepareImport(items []model.ImportItem, now time.Time) ([]string,
 	for i := range items {
 		it := &items[i]
 		it.Email = strings.ToLower(strings.TrimSpace(it.Email))
+		it.ProxyURL = strings.TrimSpace(it.ProxyURL)
 		if it.Email == "" {
 			return nil, nil, res, fmt.Errorf("%w: 账号邮箱为空", model.ErrInvalid)
+		}
+		if it.ProxyURL != "" {
+			if _, err := upstream.Dialer(it.ProxyURL); err != nil {
+				return nil, nil, res, fmt.Errorf("%w：%s 的代理地址格式不对：%s", model.ErrInvalid, it.Email, err)
+			}
 		}
 		j, seen := index[it.Email]
 		if !seen {
@@ -318,6 +369,27 @@ func (p *Pool) prepareImport(items []model.ImportItem, now time.Time) ([]string,
 		}
 		mergeImport(&batch[j], *it, now)
 	}
+	// 一个出口只能绑定一个账号，防止两个号共用同一个 IP
+	used := map[string]string{}
+	for _, a := range p.accounts {
+		if _, inBatch := index[a.Email]; inBatch {
+			continue
+		}
+		if k := model.ProxyExitKey(a.ProxyURL); k != "" {
+			used[k] = a.Email
+		}
+	}
+	for _, a := range batch {
+		k := model.ProxyExitKey(a.ProxyURL)
+		if k == "" {
+			continue
+		}
+		if other, ok := used[k]; ok && other != a.Email {
+			return nil, nil, res, fmt.Errorf("%w：代理 %s 已绑定账号 %s，不能再给 %s 用",
+				model.ErrInvalid, model.ProxyLabel(a.ProxyURL), other, a.Email)
+		}
+		used[k] = a.Email
+	}
 	res.Updated = len(items) - res.Added
 	return emails, batch, res, nil
 }
@@ -331,6 +403,9 @@ func mergeImport(a *model.Account, it model.ImportItem, now time.Time) {
 	}
 	if it.Note != "" {
 		a.Note = it.Note
+	}
+	if it.ProxyURL != "" {
+		a.ProxyURL = it.ProxyURL
 	}
 	a.UpdatedAt = now
 }
@@ -396,6 +471,54 @@ func (p *Pool) SetEnabled(ctx context.Context, email string, enabled bool) error
 	return nil
 }
 
+// SetProxy 设置或清除（空串）账号的出网代理：先校验格式和是否已被别的账号占用，再保存并关掉旧出口的空闲连接。
+func (p *Pool) SetProxy(ctx context.Context, email, proxyURL string) error {
+	proxyURL = strings.TrimSpace(proxyURL)
+	if proxyURL != "" {
+		if _, err := upstream.Dialer(proxyURL); err != nil {
+			return fmt.Errorf("%w：代理地址格式不对：%s", model.ErrInvalid, err)
+		}
+	}
+	p.mu.Lock()
+	a, ok := p.accounts[email]
+	if !ok {
+		p.mu.Unlock()
+		return notFound(email)
+	}
+	if k := model.ProxyExitKey(proxyURL); k != "" {
+		for other, oa := range p.accounts {
+			if other != email && model.ProxyExitKey(oa.ProxyURL) == k {
+				label := model.ProxyLabel(proxyURL)
+				p.mu.Unlock()
+				return fmt.Errorf("%w：代理 %s 已绑定账号 %s", model.ErrInvalid, label, other)
+			}
+		}
+	}
+	old := a.ProxyURL
+	if old == proxyURL {
+		p.mu.Unlock()
+		return nil
+	}
+	a.ProxyURL = proxyURL
+	a.UpdatedAt = p.now()
+	hadErr := p.proxyErrs[email] != ""
+	delete(p.proxyErrs, email)
+	p.mu.Unlock()
+	if err := p.saveAccount(email); err != nil {
+		return err
+	}
+	p.closeExit(old)
+	detail := "清除账号 " + email + " 的代理"
+	if proxyURL != "" {
+		detail = fmt.Sprintf("账号 %s 的代理设为 %s", email, model.ProxyLabel(proxyURL))
+	}
+	if hadErr {
+		detail += "（已清除代理故障标记）"
+	}
+	p.addEvent(model.EventAccount, email, "", detail)
+	return nil
+}
+
 // RemoveAccount 删除账号及其冷却；它是某分组的当前账号时清掉该分组的 current。
 // 先删库再改内存：删库失败时账号原样保留，可以直接重试。
 func (p *Pool) RemoveAccount(ctx context.Context, email string) error {
@@ -403,7 +526,11 @@ func (p *Pool) RemoveAccount(ctx context.Context, email string) error {
 	p.persistMu.Lock()
 	defer p.persistMu.Unlock()
 	p.mu.Lock()
-	_, ok := p.accounts[email]
+	a, ok := p.accounts[email]
+	var oldProxy string
+	if ok {
+		oldProxy = a.ProxyURL
+	}
 	p.mu.Unlock()
 	if !ok {
 		return notFound(email)
@@ -415,6 +542,7 @@ func (p *Pool) RemoveAccount(ctx context.Context, email string) error {
 	p.mu.Lock()
 	delete(p.accounts, email)
 	delete(p.failures, email)
+	delete(p.proxyErrs, email)
 	p.statusVer[email]++ // 不删除：同一邮箱马上重新添加时，删除前发起的检查不能写到新账号上
 	delete(p.queued, email)
 	for k := range p.cooldowns {
@@ -429,6 +557,7 @@ func (p *Pool) RemoveAccount(ctx context.Context, email string) error {
 		}
 	}
 	p.mu.Unlock()
+	p.closeExit(oldProxy)
 	p.addEvent(model.EventAccount, email, "", detail)
 	return nil
 }

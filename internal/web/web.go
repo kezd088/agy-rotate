@@ -22,6 +22,7 @@ import (
 
 	"github.com/riba2534/agy-rotate/internal/auth"
 	"github.com/riba2534/agy-rotate/internal/model"
+	"github.com/riba2534/agy-rotate/internal/upstream"
 )
 
 //go:embed static
@@ -34,6 +35,8 @@ const (
 	csrfHeader    = "X-Agy-Rotate"
 	maxBody       = 1 << 20 // 普通 JSON 请求体上限
 	maxImportBody = 4 << 20 // /api/import 请求体上限
+
+	proxyProbeTimeout = 20 * time.Second // 保存代理前探测连通性的超时
 
 	// csp 只允许加载自身的脚本、样式和接口；页面不能被嵌入框架。
 	csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
@@ -61,7 +64,9 @@ type Config struct {
 	Models   []string // 对外模型接口有哪些模型，给看板的接口文档用
 	// Keys 管理调用方 Key；为空时没有这几个接口。
 	Keys KeyAdmin
-	Log  *slog.Logger
+	// ProbeProxy 经指定代理连通一次 Google，保存代理前调用；为空时不探测。
+	ProbeProxy func(ctx context.Context, proxyURL string) error
+	Log        *slog.Logger
 }
 
 type server struct {
@@ -201,6 +206,7 @@ func (s *server) routes() http.Handler {
 	mutate("POST /api/accounts/{email}/current", s.accountAction(ctl.SetCurrent))
 	mutate("DELETE /api/accounts/{email}", s.accountAction(ctl.RemoveAccount))
 	mutate("POST /api/accounts/{email}/enabled", s.setEnabled)
+	mutate("POST /api/accounts/{email}/proxy", s.setProxy)
 	mutate("POST /api/refresh-all", func(w http.ResponseWriter, r *http.Request) {
 		s.reply(w, r, nil, ctl.RefreshAll(r.Context()))
 	})
@@ -380,6 +386,36 @@ func (s *server) setEnabled(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.reply(w, r, nil, s.cfg.Ctl.SetEnabled(r.Context(), r.PathValue("email"), *body.Enabled))
+}
+
+// setProxy 设置或清除账号的代理。设置前先经它连通 Google，连不上不保存。
+func (s *server) setProxy(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ProxyURL *string `json:"proxyUrl"`
+	}
+	if !decodeJSON(w, r, maxBody, &body) {
+		return
+	}
+	if body.ProxyURL == nil {
+		writeError(w, http.StatusBadRequest, "缺少 proxyUrl 字段")
+		return
+	}
+	proxyURL := strings.TrimSpace(*body.ProxyURL)
+	if _, err := upstream.Dialer(proxyURL); err != nil {
+		writeError(w, http.StatusBadRequest, "代理地址格式不对："+err.Error())
+		return
+	}
+	if proxyURL != "" && s.cfg.ProbeProxy != nil {
+		pctx, cancel := context.WithTimeout(r.Context(), proxyProbeTimeout)
+		err := s.cfg.ProbeProxy(pctx, proxyURL)
+		cancel()
+		if err != nil {
+			// 错误文本里不含代理账号密码
+			writeError(w, http.StatusBadRequest, "代理连不上："+model.PublicMessage(err))
+			return
+		}
+	}
+	s.reply(w, r, nil, s.cfg.Ctl.SetProxy(r.Context(), r.PathValue("email"), proxyURL))
 }
 
 func (s *server) setSettings(w http.ResponseWriter, r *http.Request) {

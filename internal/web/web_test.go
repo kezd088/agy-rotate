@@ -39,10 +39,15 @@ type fakeCtl struct {
 	threshold float64
 	imported  []model.ImportItem
 
-	addErr   error
-	addView  model.AccountView
-	addedTok model.OAuthToken
-	addNote  string
+	addErr      error
+	addView     model.AccountView
+	addedTok    model.OAuthToken
+	addNote     string
+	addProxy    string
+	addCtxProxy string
+
+	setProxyErr error
+	setProxies  []string
 }
 
 func (f *fakeCtl) record(call string) error {
@@ -77,12 +82,22 @@ func (f *fakeCtl) SetEnabled(ctx context.Context, email string, enabled bool) er
 func (f *fakeCtl) RemoveAccount(ctx context.Context, email string) error {
 	return f.record("RemoveAccount " + email)
 }
-func (f *fakeCtl) AddAccount(ctx context.Context, tok model.OAuthToken, note string) (model.AccountView, error) {
+func (f *fakeCtl) AddAccount(ctx context.Context, tok model.OAuthToken, note, proxyURL string) (model.AccountView, error) {
 	f.record("AddAccount " + tok.Email)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.addedTok, f.addNote = tok, note
+	f.addedTok, f.addNote, f.addProxy, f.addCtxProxy = tok, note, proxyURL, model.ExitProxy(ctx)
 	return f.addView, f.addErr
+}
+func (f *fakeCtl) SetProxy(ctx context.Context, email, proxyURL string) error {
+	f.mu.Lock()
+	f.setProxies = append(f.setProxies, email+"="+proxyURL)
+	f.mu.Unlock()
+	f.record("SetProxy " + email)
+	if f.setProxyErr != nil {
+		return f.setProxyErr
+	}
+	return f.err
 }
 func (f *fakeCtl) Import(ctx context.Context, items []model.ImportItem) (model.ImportResult, error) {
 	f.mu.Lock()
@@ -99,12 +114,13 @@ func (f *fakeCtl) SetThreshold(ctx context.Context, v float64) error {
 
 // fakeOAuth 记录授权链接参数和换码参数。
 type fakeOAuth struct {
-	mu          sync.Mutex
-	authArgs    []string // state, verifier, redirectURI, loginHint
-	exchanges   int
-	exchangeArg []string // code, verifier, redirectURI
-	tok         model.OAuthToken
-	err         error
+	mu            sync.Mutex
+	authArgs      []string // state, verifier, redirectURI, loginHint
+	exchanges     int
+	exchangeArg   []string // code, verifier, redirectURI
+	exchangeProxy string   // 换码时 ctx 上的账号代理
+	tok           model.OAuthToken
+	err           error
 }
 
 func (f *fakeOAuth) AuthCodeURL(state, verifier, redirectURI, loginHint string) string {
@@ -119,6 +135,7 @@ func (f *fakeOAuth) Exchange(ctx context.Context, code, verifier, redirectURI st
 	defer f.mu.Unlock()
 	f.exchanges++
 	f.exchangeArg = []string{code, verifier, redirectURI}
+	f.exchangeProxy = model.ExitProxy(ctx)
 	return f.tok, f.err
 }
 

@@ -95,6 +95,7 @@ type Account struct {
 	Status        Status    `json:"status"`
 	StatusDetail  string    `json:"statusDetail,omitempty"`
 	ValidationURL string    `json:"validationUrl,omitempty"`
+	ProxyURL      string    `json:"-"` // 该账号出网用的代理（http(s)://[user:pass@]host:port），空表示走全局出口；永远不序列化
 	Enabled       bool      `json:"enabled"`
 	Note          string    `json:"note,omitempty"` // 备注，例如 "P20 印度"
 	Quota         *Quota    `json:"quota,omitempty"`
@@ -289,6 +290,7 @@ type ImportItem struct {
 	AccessToken  string    `json:"accessToken,omitempty"`
 	AccessExpiry time.Time `json:"accessExpiry,omitzero"`
 	Note         string    `json:"note,omitempty"`
+	ProxyURL     string    `json:"proxyUrl,omitempty"` // 可选；为空时已有账号保留原代理，新账号走全局出口
 }
 
 // ImportResult 是批量导入的结果。
@@ -309,6 +311,7 @@ type Lease struct {
 	Email       string
 	AccessToken string
 	Project     string
+	ProxyURL    string // 该账号出网用的代理，空表示用配置里的默认出口；只在进程内传递，不序列化
 }
 
 // Attempt 是代理回报给账号池的一次上游尝试结果。
@@ -324,6 +327,7 @@ type Attempt struct {
 	Duration time.Duration
 	Try      int
 	Err      string // 网络错误说明
+	ProxyErr bool   // 网络错误出在代理链路（连代理、代理认证、CONNECT 失败）
 }
 
 // AccountView 是看板上展示的一个账号（不含任何令牌）。
@@ -333,6 +337,8 @@ type AccountView struct {
 	Status        Status       `json:"status"`
 	StatusDetail  string       `json:"statusDetail,omitempty"`
 	ValidationURL string       `json:"validationUrl,omitempty"`
+	Proxy         string       `json:"proxy,omitempty"`      // 代理地址，只含协议、主机和端口，不含账号密码
+	ProxyError    string       `json:"proxyError,omitempty"` // 非空表示代理连不上，账号暂不参与轮换，恢复后自动清掉
 	Enabled       bool         `json:"enabled"`
 	TierName      string       `json:"tierName,omitempty"`
 	PaidTier      string       `json:"paidTier,omitempty"`

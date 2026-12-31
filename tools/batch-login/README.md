@@ -16,8 +16,10 @@ bob@example.com,账号密码,bob.recovery@example.com,试点-2,http://user:pass@
 
 - 列顺序按表头名取，可以调整顺序；支持引号内逗号、`#` 注释行、空行。
 - `recovery_email`、`note`、`proxy_url` 可留空；`proxy_url` 列可省略。
-- 也可以不写 `proxy_url`，另建代理表 `~/.config/agy-pool/proxies.txt`（每行一个 `http(s)://user:pass@host:port`，`#` 注释），运行时加 `--proxies`，按账号顺序轮流分配。
+- 也可以不写 `proxy_url`，另建代理表 `~/.config/agy-pool/proxies.txt`（每行一个 `http(s)://user:pass@host:port`，`#` 注释），运行时加 `--proxies`：一个账号固定用一条，第一次分配后按代理哈希记进 ledger，之后增删账号、重试都不变；代理条数不够或同一出口（host:port）分给两个账号时直接报错退出。
+- 登录时这个账号用的代理（CSV 的 `proxy_url`、代理表分到的或 `--proxy`）会一起交给 agy-rotate 的入池接口（`POST /api/login` 的 `proxyUrl`），随账号存进号池，之后换令牌、查额度、对话都走它；一个出口只能绑一个账号，多个账号共用 `--proxy` 会被看板拒绝。
 - 空着 `proxy_url` 且没给代理表/`--proxy` 时直连。
+- 日志和 ledger 里不出现代理用户名密码：只打印不含凭据的协议、主机和端口，ledger 只存代理地址的 sha256 前 16 位哈希（`proxyHash`）。
 - 状态目录默认 `~/.config/agy-pool/batch-login`（0700）：`ledger.json`（0600）、每个账号独立的浏览器 profile `profiles/<sha256(email) 前 16 位>/`、截图目录。都不进 Git。
 
 ## 用法
@@ -89,7 +91,7 @@ node tools/batch-login/login.mjs \
 - 不开看板、不调 `/api/login`，用该账号已有的独立 profile（`profiles/<邮箱哈希>/`）和固定代理打开 `https://accounts.google.com/ServiceLogin?continue=https://myaccount.google.com/`，填邮箱密码后落到 `myaccount.google.com` 记 `warmup_ok`。
 - 遇到验证码/二次验证同样停下等本人，完成后自动继续。
 - `warmup_ok` 的账号再跑 `--warmup` 会跳过；之后跑正式命令走 OAuth 入池（复用已登录的 profile，不再重新输密码）。
-- 代理要固定到号：在 `accounts.csv` 的 `proxy_url` 列填该号要用的那条，别只靠代理表按顺序轮流分配，以后增删账号会错位。
+- 代理要固定到号：在 `accounts.csv` 的 `proxy_url` 列填该号要用的那条（最明确）；用代理表时工具会按 ledger 里的 `proxyHash` 固定，但删除 ledger 或换代理表后可能重新分配，所以重要场景仍建议写 CSV 列。
 
 ## 认证模式（自动适配）
 

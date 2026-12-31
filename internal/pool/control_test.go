@@ -185,7 +185,7 @@ func TestAddAccountNewAndMerge(t *testing.T) {
 	e := newEnv(t, nil)
 	ctx := context.Background()
 	tok := model.OAuthToken{Email: " New@X ", RefreshToken: rtPrefix + "new@x", AccessToken: atPrefix + "new@x#0", Expiry: t0.Add(time.Hour)}
-	v, err := e.p.AddAccount(ctx, tok, "P20 印度")
+	v, err := e.p.AddAccount(ctx, tok, "P20 印度", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +202,7 @@ func TestAddAccountNewAndMerge(t *testing.T) {
 	// 已存在：refresh_token、备注为空时保留旧值，access token 更新
 	e.p.SetEnabled(ctx, "new@x", false)
 	tok2 := model.OAuthToken{Email: "new@x", AccessToken: atPrefix + "new@x#9", Expiry: t0.Add(time.Hour)}
-	v, err = e.p.AddAccount(ctx, tok2, "")
+	v, err = e.p.AddAccount(ctx, tok2, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,10 +215,10 @@ func TestAddAccountNewAndMerge(t *testing.T) {
 	eq(t, "再次查订阅并 Recheck", e.api.loadCount("new@x"), 4)
 	eq(t, "事件", e.lastDetail(model.EventAccount), "更新账号 new@x 的授权")
 
-	if _, err := e.p.AddAccount(ctx, model.OAuthToken{Email: "x@x", AccessToken: "t"}, ""); err == nil {
+	if _, err := e.p.AddAccount(ctx, model.OAuthToken{Email: "x@x", AccessToken: "t"}, "", ""); err == nil {
 		t.Fatal("新账号缺少 refresh_token 应报错")
 	}
-	if _, err := e.p.AddAccount(ctx, model.OAuthToken{RefreshToken: "r"}, ""); err == nil {
+	if _, err := e.p.AddAccount(ctx, model.OAuthToken{RefreshToken: "r"}, "", ""); err == nil {
 		t.Fatal("缺少邮箱应报错")
 	}
 }
@@ -227,7 +227,7 @@ func TestAddAccountRecheckFailureStillAdds(t *testing.T) {
 	e := newEnv(t, nil)
 	e.api.set(func(f *fakeAPI) { f.quotaErr["a@x"] = errTemp })
 	tok := model.OAuthToken{Email: "a@x", RefreshToken: rtPrefix + "a@x", AccessToken: atPrefix + "a@x#0", Expiry: t0.Add(time.Hour)}
-	v, err := e.p.AddAccount(context.Background(), tok, "")
+	v, err := e.p.AddAccount(context.Background(), tok, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +294,7 @@ func TestAddAccountRequiresPaidPlan(t *testing.T) {
 		return model.OAuthToken{Email: email, RefreshToken: rtPrefix + email, AccessToken: atPrefix + email + "#0", Expiry: t0.Add(time.Hour)}
 	}
 	for _, c := range []struct{ email, plan string }{{"trial@x", "Google AI Pro · Trial"}, {"free@x", "免费"}} {
-		_, err := e.p.AddAccount(ctx, tok(c.email), "")
+		_, err := e.p.AddAccount(ctx, tok(c.email), "", "")
 		if !errors.Is(err, model.ErrNotPaid) || !errors.Is(err, model.ErrInvalid) {
 			t.Fatalf("%s 应返回 ErrNotPaid（也是 ErrInvalid），得到 %v", c.email, err)
 		}
@@ -305,14 +305,14 @@ func TestAddAccountRequiresPaidPlan(t *testing.T) {
 			t.Fatalf("%s 不应写入账号池", c.email)
 		}
 	}
-	_, err := e.p.AddAccount(ctx, tok("down@x"), "")
+	_, err := e.p.AddAccount(ctx, tok("down@x"), "", "")
 	if err == nil || errors.Is(err, model.ErrInvalid) {
 		t.Fatalf("订阅查询失败应返回非 ErrInvalid 的错误，得到 %v", err)
 	}
 	if _, err := e.st.GetAccount(ctx, "down@x"); !errors.Is(err, model.ErrNotFound) {
 		t.Fatal("订阅查不到时不应写入账号池")
 	}
-	if _, err := e.p.AddAccount(ctx, tok("ultra@x"), ""); err != nil {
+	if _, err := e.p.AddAccount(ctx, tok("ultra@x"), "", ""); err != nil {
 		t.Fatalf("Ultra 是付费订阅，应能添加：%v", err)
 	}
 }
@@ -407,7 +407,7 @@ func TestValidationErrorsAreErrInvalid(t *testing.T) {
 	ctx := context.Background()
 	_, errNoEmail := e.p.Import(ctx, []model.ImportItem{{Email: " ", RefreshToken: "r"}})
 	_, errNoRT := e.p.Import(ctx, []model.ImportItem{{Email: "new@x"}})
-	_, errAdd := e.p.AddAccount(ctx, model.OAuthToken{Email: "new@x", AccessToken: "t"}, "")
+	_, errAdd := e.p.AddAccount(ctx, model.OAuthToken{Email: "new@x", AccessToken: "t"}, "", "")
 	errThreshold := e.p.SetThreshold(ctx, 0.95)
 	for name, err := range map[string]error{"Import 缺邮箱": errNoEmail, "Import 缺 refresh_token": errNoRT, "AddAccount": errAdd, "SetThreshold": errThreshold} {
 		if !errors.Is(err, model.ErrInvalid) {

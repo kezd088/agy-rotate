@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadAccountsFile, loadProxiesFile } from './src/csv.mjs';
 import { Ledger, ensureStateDir } from './src/ledger.mjs';
 import { AgyClient } from './src/client.mjs';
+import { assignProxies, proxyLabel } from './src/proxy.mjs';
 import { defaultBrowserFlow, redact, secretList, sha16 } from './src/browser.mjs';
 import { extensionBrowserFlow } from './src/extension.mjs';
 
@@ -35,8 +36,8 @@ const HELP = `用法: node tools/batch-login/login.mjs --accounts <csv> [选项]
   --min-delay <秒> --max-delay <秒>  账号间随机间隔（默认 5 / 15）
   --screenshots                 失败/需人工时保存截图（密码框内容会先清空）
   --dry-run                     只检查 CSV 和连接，不开浏览器
-  --proxies <path>              代理表（每行一个 http(s)://user:pass@host:port），按账号顺序分配；CSV 的 proxy_url 列优先
-  --proxy <url>                 全局代理（前面的优先）
+  --proxies <path>              代理表（每行一个 http(s)://user:pass@host:port），一个账号固定用一条，数量要够；CSV 的 proxy_url 列优先
+  --proxy <url>                 全局代理；也交给入池接口，多个账号共用同一出口会被看板拒绝
   --headless                    无头模式（默认 headed，便于本人接管验证码）
   --engine <extension|playwright>  登录驱动（默认 extension：本机真实 Chrome + 登录助手扩展在页面内填表，不用 CDP 驱动登录；playwright 为旧方式）
   --channel <auto|chrome|chromium>  playwright 驱动的浏览器内核（默认 auto）
@@ -197,16 +198,23 @@ async function waitLoginDone(client, state, timeoutMs, signal) {
 }
 
 export async function processAccount(row, ctx) {
-  const { opts, ledger, client, log, browserFlow, signal, activeContexts, globalProxy, proxyByEmail } = ctx;
+  const { opts, ledger, client, log, browserFlow, signal, activeContexts, globalProxy, proxyByEmail, proxyHashByEmail } = ctx;
   const email = row.email;
   const prev = ledger.get(email);
   const attempts = (prev?.attempts || 0) + 1;
-  ledger.set(email, { status: 'running', reason: '', attempts, lastRun: new Date().toISOString() });
+  // 这个账号这次登录用的代理：浏览器和交给入池接口的是同一条，成功后随账号存进账号池
+  const proxyUrl = row.proxyUrl || proxyByEmail?.get(email) || globalProxy || '';
+  const proxyHashValue = proxyHashByEmail?.get(email) || '';
+  ledger.set(email, {
+    status: 'running', reason: '', attempts, lastRun: new Date().toISOString(),
+    ...(proxyHashValue ? { proxyHash: proxyHashValue } : {}),
+  });
 
   let session = null;
   if (!opts.warmup) {
+    if (proxyUrl) log('info', email, `使用代理 ${proxyLabel(proxyUrl)}`);
     try {
-      session = await client.startLogin(email, row.note || '');
+      session = await client.startLogin(email, row.note || '', proxyUrl);
     } catch (err) {
       ledger.set(email, { status: 'failed', reason: redact(err.message || '创建登录会话失败', ctx.secrets) });
       log('failed', email, '创建登录会话失败');
@@ -225,7 +233,7 @@ export async function processAccount(row, ctx) {
       email,
       password: row.password,
       totpSecret: row.totpSecret || '',
-      proxyUrl: row.proxyUrl || proxyByEmail?.get(email) || globalProxy || '',
+      proxyUrl,
       serverUrl: opts.server,
       profileDir,
       headless: opts.headless,
@@ -319,10 +327,11 @@ export async function runBatch(opts, { browserFlow, env = process.env, write = (
   }
   for (const r of allRows) globalSecrets.push(...secretList({ password: r.password, proxyUrl: r.proxyUrl, totpSecret: r.totpSecret }));
   for (const p of proxyList) globalSecrets.push(...secretList({ proxyUrl: p }));
-  const proxyByEmail = new Map();
-  if (proxyList.length > 0) {
-    allRows.forEach((r, i) => proxyByEmail.set(r.email, proxyList[i % proxyList.length]));
-  }
+  const ledger = new Ledger(opts.stateDir);
+  // 每个账号固定一条代理：代理表按 ledger 里记的哈希复用，同一个出口不能给两个账号；不够或重复直接报错
+  const { proxies: proxyByEmail, hashes: proxyHashByEmail } = assignProxies({
+    rows: allRows, proxyList, ledger, globalProxy: opts.proxy,
+  });
 
   const log = makeLogger({ secrets: globalSecrets, write });
   for (const w of warningsOut) write(`[warn] ${redact(w, globalSecrets)}`);
@@ -335,8 +344,6 @@ export async function runBatch(opts, { browserFlow, env = process.env, write = (
       if (!rows.some((r) => r.email.toLowerCase() === w)) write(`[warn] --only 里的邮箱不在 CSV 中: ${w}`);
     }
   }
-
-  const ledger = new Ledger(opts.stateDir);
   const emails = rows.map((r) => r.email);
   const sum = ledger.summary(emails);
   write(`汇总: 成功 ${sum.success} / 需人工 ${sum.needs_human} / 失败 ${sum.failed} / 待处理 ${sum.pending + (sum.running || 0)}`);
@@ -407,6 +414,7 @@ export async function runBatch(opts, { browserFlow, env = process.env, write = (
     activeContexts,
     globalProxy: opts.proxy,
     proxyByEmail,
+    proxyHashByEmail,
     secrets: globalSecrets,
   };
 

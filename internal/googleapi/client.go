@@ -50,8 +50,11 @@ const (
 type Client struct {
 	// ClientID is the OAuth client ID used for token and authorization requests.
 	// Empty keeps the built-in agy-compatible client ID.
-	ClientID     string
-	HTTP         *http.Client // 默认 30s 超时、不走环境代理
+	ClientID string
+	HTTP     *http.Client // 默认 30s 超时、不走环境代理
+	// HTTPFor 按账号代理（ctx 里的 model.ExitProxy）选择出网客户端；设置后优先于 HTTP。
+	// 代理地址为空时返回默认出口客户端；返回错误时请求直接失败，不回退到 HTTP。
+	HTTPFor      func(proxyURL string) (*http.Client, error)
 	ClientSecret string
 	TokenURL     string // 默认 https://oauth2.googleapis.com/token
 	AuthURL      string // 默认 https://accounts.google.com/o/oauth2/v2/auth
@@ -226,7 +229,17 @@ func emailFromIDToken(idToken string) string {
 // do 发送请求并返回 2xx 响应体；非 2xx 返回 *model.APIError。
 // secrets 是请求里带的令牌等敏感值，会从错误里抹掉，防止上游回显后进入错误文本。
 func (c *Client) do(req *http.Request, op string, secrets ...string) ([]byte, error) {
-	resp, err := c.HTTP.Do(req)
+	cl := c.HTTP
+	if c.HTTPFor != nil {
+		picked, err := c.HTTPFor(model.ExitProxy(req.Context()))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", op, err)
+		}
+		if picked != nil {
+			cl = picked
+		}
+	}
+	resp, err := cl.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", op, err)
 	}

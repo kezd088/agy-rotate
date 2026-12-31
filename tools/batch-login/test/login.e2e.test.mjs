@@ -279,7 +279,7 @@ test('日志和 ledger 脱敏：账号密码、代理密码、验证链接 token
       { email: 'hank@test.local', password: 'pw-hank-888' },
     ]);
     const proxiesFile = path.join(dir, 'proxies.txt');
-    fs.writeFileSync(proxiesFile, '# 代理表\nhttp://pu2:proxy-secret-pw2@127.0.0.1:9\n', { mode: 0o600 });
+    fs.writeFileSync(proxiesFile, '# 代理表\nhttp://pu2:proxy-secret-pw2@127.0.0.1:10\n', { mode: 0o600 });
     const stateDir = path.join(dir, 'state');
     const res = await runCli([
       '--accounts', accounts, '--server', mock.url, '--state-dir', stateDir, '--proxies', proxiesFile,
@@ -291,6 +291,11 @@ test('日志和 ledger 脱敏：账号密码、代理密码、验证链接 token
     assert.equal(ledger['gina@test.local'].status, 'success', ledgerText);
     assert.equal(ledger['gina@test.local'].account.hasValidationUrl, true);
     assert.equal(ledger['hank@test.local'].status, 'success', ledgerText);
+    const logins = mock.stats().logins;
+    assert.equal(logins.find((l) => l.email === 'gina@test.local').proxyUrl, 'http://pu:proxy-secret-pw@127.0.0.1:9');
+    assert.equal(logins.find((l) => l.email === 'hank@test.local').proxyUrl, 'http://pu2:proxy-secret-pw2@127.0.0.1:10');
+    assert.match(ledger['gina@test.local'].proxyHash, /^[0-9a-f]{16}$/);
+    assert.match(ledger['hank@test.local'].proxyHash, /^[0-9a-f]{16}$/);
     for (const output of [res.output, ledgerText]) {
       assert.ok(!output.includes('pw-gina-999'), '泄漏账号密码');
       assert.ok(!output.includes('pw-hank-888'), '泄漏账号密码');

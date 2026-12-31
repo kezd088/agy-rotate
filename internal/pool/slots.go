@@ -58,9 +58,9 @@ func (p *Pool) Acquire(ctx context.Context, group model.Group, exclude []string)
 		}
 		if err == nil {
 			// 等待刷新期间账号可能已被冷却、禁用或耗尽
-			project, unusable := p.leaseAccount(email, group, p.now())
+			project, proxyURL, unusable := p.leaseAccount(email, group, p.now())
 			if unusable == nil {
-				return model.Lease{Email: email, AccessToken: tok, Project: project}, release, nil
+				return model.Lease{Email: email, AccessToken: tok, Project: project, ProxyURL: proxyURL}, release, nil
 			}
 		} else if _, ok := model.StatusForError(err); !ok {
 			tempErr = err

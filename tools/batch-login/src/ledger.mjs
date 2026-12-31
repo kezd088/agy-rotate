@@ -35,6 +35,7 @@ export class Ledger {
             updatedAt: typeof entry.updatedAt === 'string' ? entry.updatedAt : '',
             attempts: Number.isFinite(entry.attempts) ? entry.attempts : 0,
             lastRun: typeof entry.lastRun === 'string' ? entry.lastRun : '',
+            ...(typeof entry.proxyHash === 'string' && /^[0-9a-f]{16}$/.test(entry.proxyHash) ? { proxyHash: entry.proxyHash } : {}),
             ...(entry.account ? { account: entry.account } : {}),
           };
         }

@@ -27,12 +27,15 @@ import (
 // Config 是代理配置，零值字段取注释里的默认值。
 type Config struct {
 	Rotator     model.Rotator
-	CA          *certs.CA                                                         // 为 nil 时不做 MITM，CONNECT 一律走隧道
-	Log         *slog.Logger                                                      // 默认 slog.Default()
-	MaxTries    int                                                               // 默认 12
-	UpstreamURL func(host string) string                                          // 默认 "https://"+host；测试指向 httptest
-	Transport   http.RoundTripper                                                 // 默认：不走环境代理、HTTP/2、ResponseHeaderTimeout 10m
-	Dial        func(ctx context.Context, network, addr string) (net.Conn, error) // 默认 Transport 和 CONNECT 隧道用，默认 net.Dialer
+	CA          *certs.CA                // 为 nil 时不做 MITM，CONNECT 一律走隧道
+	Log         *slog.Logger             // 默认 slog.Default()
+	MaxTries    int                      // 默认 12
+	UpstreamURL func(host string) string // 默认 "https://"+host；测试指向 httptest
+	Transport   http.RoundTripper        // 默认：不走环境代理、HTTP/2、ResponseHeaderTimeout 10m
+	// TransportFor 按账号代理（lease.ProxyURL）返回独立出口的连接池；设置后转发请求用它替代 Transport，
+	// 不同代理的账号不共用连接。返回错误时这次尝试直接失败，不回退到 Transport 或直连。
+	TransportFor func(proxyURL string) (http.RoundTripper, error)
+	Dial         func(ctx context.Context, network, addr string) (net.Conn, error) // 默认 Transport 和 CONNECT 隧道用，默认 net.Dialer
 }
 
 type proxy struct {

@@ -96,8 +96,9 @@ export class AgyClient {
     throw await this.#errorFrom(res, '探测看板认证模式');
   }
 
-  async startLogin(email, note = '') {
-    const res = await this.raw('POST', '/api/login', { body: { hint: email, note }, auth: true });
+  async startLogin(email, note = '', proxyUrl = '') {
+    const body = { hint: email, note, ...(proxyUrl ? { proxyUrl } : {}) };
+    const res = await this.raw('POST', '/api/login', { body, auth: true });
     if (res.status !== 200) throw await this.#errorFrom(res, '创建登录会话');
     const data = await res.json();
     if (!data.url || !data.state) throw new Error('创建登录会话返回缺少 url/state');

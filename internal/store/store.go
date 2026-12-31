@@ -172,6 +172,7 @@ var migrations = []string{
 	) STRICT;
 	CREATE INDEX calls_time ON calls (time);
 	CREATE INDEX calls_key ON calls (key_id, time);`,
+	`ALTER TABLE accounts ADD COLUMN proxy_url TEXT NOT NULL DEFAULT '';`,
 }
 
 // Open 打开数据库（不存在时创建，所在目录不存在时以 0700 创建），把文件权限收紧到 0600，并执行未完成的迁移。

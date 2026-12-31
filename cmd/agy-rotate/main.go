@@ -23,6 +23,7 @@ import (
 
 	"github.com/riba2534/agy-rotate/internal/auth"
 	"github.com/riba2534/agy-rotate/internal/certs"
+	"github.com/riba2534/agy-rotate/internal/egress"
 	"github.com/riba2534/agy-rotate/internal/gateway"
 	"github.com/riba2534/agy-rotate/internal/googleapi"
 	"github.com/riba2534/agy-rotate/internal/lease"
@@ -225,13 +226,17 @@ func cmdServe(ctx context.Context, args []string) error {
 	}
 
 	api := googleapi.NewWithOAuthProfile(strings.TrimSpace(os.Getenv("AGY_ROTATE_CLIENT_ID")), secret)
+	// 每个账号有代理时走它自己的出口，没有时走 AGY_ROTATE_UPSTREAM_PROXY（或直连）；
+	// 不同代理各自一套连接池，代理连不上不会退回全局出口。
+	exits := egress.New(dial)
+	api.HTTPFor = exits.GoogleClient
 	if dial != nil {
-		api.HTTP = googleapi.NewHTTPClient(dial)
 		log.Info("已启用上游代理")
 	}
 	p, err := pool.New(st, api, pool.Config{
 		AccountMaxConcurrent: envInt("AGY_ROTATE_ACCOUNT_MAX_CONCURRENT", 0), // 0 表示用账号池的默认值
 		CheckConcurrency:     envInt("AGY_ROTATE_CHECK_CONCURRENCY", 0),
+		ExitCloser:           exits.CloseIdle,
 	}, log)
 	if err != nil {
 		return fmt.Errorf("初始化账号池: %w", err)
@@ -276,6 +281,7 @@ func cmdServe(ctx context.Context, args []string) error {
 			SessionIdle:    sessionIdle,
 			PublicEnabled:  true,
 			Dial:           dial,
+			TransportFor:   exits.ForwardTransport,
 			Log:            log,
 		})
 		if err != nil {
@@ -284,7 +290,7 @@ func cmdServe(ctx context.Context, args []string) error {
 		gatewayAdmin = gateway.AdminHandler(gateway.AdminConfig{Registry: st, Settings: st, Sessions: sessions, SessionIdle: sessionIdle})
 	}
 
-	proxyCfg := proxy.Config{Rotator: p, CA: ca, Dial: dial, Log: log}
+	proxyCfg := proxy.Config{Rotator: p, CA: ca, Dial: dial, TransportFor: exits.ForwardTransport, Log: log}
 	proxySrv := &http.Server{
 		Addr:              *proxyListen,
 		Handler:           proxy.New(proxyCfg),
@@ -322,7 +328,8 @@ func cmdServe(ctx context.Context, args []string) error {
 				}
 				return gatewayServer.Handler()
 			}(),
-			PublicAPI: publicAPI,
+			PublicAPI:  publicAPI,
+			ProbeProxy: exits.Probe,
 			KeyUsage: func(ctx context.Context) ([]model.KeyUsageView, error) {
 				rows, err := st.ListKeyUsage(ctx)
 				if err != nil {

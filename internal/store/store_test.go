@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -595,5 +596,62 @@ func TestCallTotalsAndHours(t *testing.T) {
 		if g := got[i]; !g.Time.Equal(w.Time) || g.Requests != w.Requests || g.Errors != w.Errors || g.FirstMS != w.FirstMS {
 			t.Errorf("第 %d 个 %+v，要 %+v", i, g, w)
 		}
+	}
+}
+
+// 旧版数据库（user_version=5，没有 proxy_url 列）打开后自动迁移，原账号和设置都在，代理默认为空。
+func TestMigrationAddsProxyColumnKeepsOldAccounts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range migrations[:5] {
+		if _, err := db.ExecContext(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, "PRAGMA user_version = 5"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO accounts
+		(email, refresh_token, access_token, access_expiry, project, tier_id, tier_name, paid_tier, status, status_detail,
+		 validation_url, enabled, note, quota, checked_at, last_used_at, created_at, updated_at)
+		VALUES ('old@example.com', 'rt-old', 'at-old', NULL, 'proj-old', 'g1-pro-tier', 'Pro', 'Google AI Pro', 'active', '',
+		 '', 1, '旧号', NULL, NULL, NULL, 1766000000000000000, 1766000000000000000)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES ('current.gemini', 'old@example.com')`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("打开旧库迁移失败：%v", err)
+	}
+	defer s.Close()
+	var v int
+	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil || v != len(migrations) {
+		t.Fatalf("user_version = %d err %v, want %d", v, err, len(migrations))
+	}
+	a, err := s.GetAccount(ctx, "old@example.com")
+	if err != nil {
+		t.Fatalf("迁移后原账号不见了：%v", err)
+	}
+	if a.ProxyURL != "" || a.RefreshToken != "rt-old" || a.Note != "旧号" || !a.Enabled || a.Status != model.StatusActive {
+		t.Fatalf("迁移后账号内容不对：%+v", a)
+	}
+	if got, _ := s.GetSetting(ctx, "current.gemini"); got != "old@example.com" {
+		t.Fatalf("迁移后设置丢了：%q", got)
+	}
+
+	// 代理地址能写进去、读回来。
+	a.ProxyURL = "http://u:p@127.0.0.1:18080"
+	if err := s.UpsertAccount(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetAccount(ctx, "old@example.com"); err != nil || got.ProxyURL != a.ProxyURL {
+		t.Fatalf("代理地址往返失败：%q err %v", got.ProxyURL, err)
 	}
 }

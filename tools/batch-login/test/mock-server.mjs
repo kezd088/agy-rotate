@@ -20,7 +20,8 @@ export async function startMockServer(options = {}) {
     adminPassword: options.adminPassword || 'admin-secret-pw',
     csrf: 'csrf-test-token',
     accounts: options.accounts || {}, // email -> { password, challenge, disabled, needsValidation }
-    sessions: new Map(), // state -> { email, done, error, account, note }
+    sessions: new Map(), // state -> { email, done, error, account, note, proxyUrl }
+    proxyOwners: new Map(), // 出口 host:port -> email
     logins: [], // /api/login 请求记录
     passwordAttempts: {}, // email -> count
     callbackCount: 0,
@@ -60,6 +61,7 @@ export async function startMockServer(options = {}) {
     }
 
     if (path === '/api/login' && req.method === 'POST') {
+      const body = JSON.parse((await readBody(req)) || '{}');
       const valid = state.mode === 'admin'
         ? (adminAuthed && req.headers['x-agy-csrf'] === state.csrf)
         : req.headers['x-agy-rotate'] === '1';
@@ -69,12 +71,23 @@ export async function startMockServer(options = {}) {
         xRotate: req.headers['x-agy-rotate'] || '',
         csrf: req.headers['x-agy-csrf'] || '',
         cookie,
+        email: body.hint || '',
+        proxyUrl: body.proxyUrl || '',
       });
       if (!valid) return send(403, { error: { message: '缺少或无效的 CSRF' } });
-      const body = JSON.parse((await readBody(req)) || '{}');
       const email = body.hint;
+      const proxyUrl = String(body.proxyUrl || '').trim();
+      if (proxyUrl) {
+        let u;
+        try { u = new URL(proxyUrl); } catch { return send(400, { error: { message: '代理地址格式不对' } }); }
+        if (!['http:', 'https:'].includes(u.protocol)) return send(400, { error: { message: '代理只支持 http/https' } });
+        const exitKey = `${u.hostname.toLowerCase()}:${u.port || (u.protocol === 'https:' ? '443' : '80')}`;
+        const owner = state.proxyOwners.get(exitKey);
+        if (owner && owner !== email) return send(400, { error: { message: `代理 ${u.protocol}//${exitKey} 已绑定账号 ${owner}` } });
+        state.proxyOwners.set(exitKey, email);
+      }
       const sid = crypto.randomBytes(8).toString('hex');
-      state.sessions.set(sid, { email, note: body.note || '', done: false });
+      state.sessions.set(sid, { email, note: body.note || '', proxyUrl, done: false });
       return send(200, {
         url: `http://127.0.0.1:${server.address().port}/google/identifier?state=${sid}&email=${encodeURIComponent(email)}`,
         state: sid,

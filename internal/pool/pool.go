@@ -22,8 +22,10 @@ type Config struct {
 	RecheckInterval time.Duration    // validation_required/error 账号的自动复查间隔，默认 6h
 	Now             func() time.Time // 测试注入，默认 time.Now
 
-	AccountMaxConcurrent int // 每个账号同时承接的推理请求上限，两个额度分组合计，默认 2
-	CheckConcurrency     int // 后台检查同时进行的账号数，默认 8
+	AccountMaxConcurrent int                   // 每个账号同时承接的推理请求上限，两个额度分组合计，默认 2
+	CheckConcurrency     int                   // 后台检查同时进行的账号数，默认 8
+	ProxyRecheckInterval time.Duration         // 代理连不上的账号自动重试间隔，默认 2m
+	ExitCloser           func(proxyURL string) // 账号代理改动或删除后关闭旧出口的连接池；可为 nil
 }
 
 const (
@@ -40,6 +42,7 @@ const (
 
 	defaultAccountMaxConcurrent = 2
 	defaultCheckConcurrency     = 8
+	defaultProxyRecheckInterval = 2 * time.Minute
 
 	keyThreshold = "threshold"
 )
@@ -66,6 +69,7 @@ type Pool struct {
 	lastUsed  map[model.Group]model.LastUse // 每组最近一次成功用的账号
 	threshold float64
 	failures  map[string]int         // 连续临时检查失败次数
+	proxyErrs map[string]string      // 代理连不上的账号 → 错误说明；只暂不轮换，不改账号状态和启用开关
 	statusVer map[string]int64       // 状态版本，状态真正变化时递增；检查结束时据此判断状态是否被别处改过
 	checkSeq  int64                  // 检查的先后序号，检查开始和发出额度查询时各取一次
 	quotaSeq  map[string]int64       // 写入当前额度的那次查询的序号；更早发出的查询晚返回时不能覆盖它
@@ -108,6 +112,9 @@ func New(st model.Store, api model.GoogleAPI, cfg Config, log *slog.Logger) (*Po
 	if cfg.CheckConcurrency <= 0 {
 		cfg.CheckConcurrency = defaultCheckConcurrency
 	}
+	if cfg.ProxyRecheckInterval == 0 {
+		cfg.ProxyRecheckInterval = defaultProxyRecheckInterval
+	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -121,6 +128,7 @@ func New(st model.Store, api model.GoogleAPI, cfg Config, log *slog.Logger) (*Po
 		current:   map[model.Group]string{},
 		threshold: cfg.Threshold,
 		failures:  map[string]int{},
+		proxyErrs: map[string]string{},
 		statusVer: map[string]int64{},
 		quotaSeq:  map[string]int64{},
 		queued:    map[string]time.Time{},
@@ -308,6 +316,51 @@ func (p *Pool) addEvent(kind, email string, g model.Group, detail string, attrs 
 	e := model.Event{Time: p.now(), Kind: kind, Email: email, Group: g, Detail: detail}
 	if _, err := p.st.AddEvent(context.Background(), e); err != nil {
 		p.log.Warn("写入事件失败", "kind", kind, "err", err)
+	}
+}
+
+// closeExit 关闭旧代理出口的空闲连接（账号代理改动或删除后调用）。
+func (p *Pool) closeExit(proxyURL string) {
+	if proxyURL != "" && p.cfg.ExitCloser != nil {
+		p.cfg.ExitCloser(proxyURL)
+	}
+}
+
+// noteProxyError 把账号暂记为「代理连不上」：不改启用开关和账号状态，只是不参与轮换；
+// 首次出现时记一条事件。没有配置账号级代理的账号（全局出口故障）不记，按普通网络错误处理。
+func (p *Pool) noteProxyError(email string, err error) {
+	msg := model.PublicMessage(err)
+	var first bool
+	var label string
+	p.mu.Lock()
+	if a, ok := p.accounts[email]; ok && a.ProxyURL != "" {
+		first = p.proxyErrs[email] == ""
+		p.proxyErrs[email] = msg
+		label = model.ProxyLabel(a.ProxyURL)
+	}
+	p.mu.Unlock()
+	if first {
+		p.addEvent(model.EventError, email, "",
+			fmt.Sprintf("%s 代理连不上（%s）：%s", email, label, msg), "err", msg)
+	}
+}
+
+// clearProxyError 清除代理故障标记（代理恢复或探测通过后调用），首次恢复时记一条事件。
+func (p *Pool) clearProxyError(email string) {
+	var had bool
+	var label string
+	p.mu.Lock()
+	if msg := p.proxyErrs[email]; msg != "" {
+		delete(p.proxyErrs, email)
+		had = true
+		if a, ok := p.accounts[email]; ok {
+			label = model.ProxyLabel(a.ProxyURL)
+		}
+	}
+	p.mu.Unlock()
+	if had {
+		p.addEvent(model.EventStatus, email, "",
+			fmt.Sprintf("%s 代理已恢复（%s），重新参与轮换", email, label))
 	}
 }
 

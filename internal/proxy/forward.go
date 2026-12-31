@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/riba2534/agy-rotate/internal/model"
+	"github.com/riba2534/agy-rotate/internal/upstream"
 )
 
 const (
@@ -203,6 +204,7 @@ func (c *call) attempt(ctx context.Context, w http.ResponseWriter, lease model.L
 			c.logAttempt(a)
 			return false
 		}
+		a.ProxyErr = upstream.IsProxyError(err)
 		a.Err = err.Error()
 		c.logAttempt(a)
 		c.netErrs++
@@ -256,7 +258,7 @@ func (c *call) attempt(ctx context.Context, w http.ResponseWriter, lease model.L
 // do 用 lease 发送一次；上游返回 401 时强制刷新令牌，用同一账号重发一次。
 func (c *call) do(ctx context.Context, lease model.Lease, try int) (*http.Response, error) {
 	start := time.Now()
-	resp, err := c.send(ctx, lease.AccessToken, lease.Project)
+	resp, err := c.send(ctx, lease, lease.AccessToken)
 	if err != nil || resp.StatusCode != http.StatusUnauthorized {
 		return resp, err
 	}
@@ -266,15 +268,19 @@ func (c *call) do(ctx context.Context, lease model.Lease, try int) (*http.Respon
 			resp.Body.Close()
 			return nil, ctx.Err()
 		}
+		if upstream.IsProxyError(err) { // 刷新令牌时代理连不上：按代理失败处理，换号
+			resp.Body.Close()
+			return nil, err
+		}
 		c.p.log.Warn("强制刷新令牌失败", "account", lease.Email, "err", err)
 		return resp, nil
 	}
 	c.logAttempt(model.Attempt{Email: lease.Email, Status: resp.StatusCode, Duration: time.Since(start), Try: try}, "note", "已强制刷新令牌，同号重发")
 	resp.Body.Close()
-	return c.send(ctx, tok, lease.Project)
+	return c.send(ctx, lease, tok)
 }
 
-func (c *call) send(ctx context.Context, token, project string) (*http.Response, error) {
+func (c *call) send(ctx context.Context, lease model.Lease, token string) (*http.Response, error) {
 	// scheme 和主机只来自 UpstreamURL，下游请求只贡献路径和查询。
 	target := url.URL{
 		Scheme:     c.upstream.Scheme,
@@ -284,7 +290,7 @@ func (c *call) send(ctx context.Context, token, project string) (*http.Response,
 		ForceQuery: c.r.URL.ForceQuery,
 		RawQuery:   c.r.URL.RawQuery,
 	}
-	req, err := http.NewRequestWithContext(ctx, c.r.Method, target.String(), bytes.NewReader(c.bodyFor(project)))
+	req, err := http.NewRequestWithContext(ctx, c.r.Method, target.String(), bytes.NewReader(c.bodyFor(lease.Project)))
 	if err != nil {
 		return nil, err
 	}
@@ -293,7 +299,17 @@ func (c *call) send(ctx context.Context, token, project string) (*http.Response,
 	}
 	req.Header = c.header.Clone()
 	req.Header.Set("Authorization", "Bearer "+token)
-	return c.p.cfg.Transport.RoundTrip(req)
+	rt := c.p.cfg.Transport
+	if c.p.cfg.TransportFor != nil {
+		picked, err := c.p.cfg.TransportFor(lease.ProxyURL)
+		if err != nil {
+			return nil, err
+		}
+		if picked != nil {
+			rt = picked
+		}
+	}
+	return rt.RoundTrip(req)
 }
 
 // bodyFor 返回发给 project 所属账号的请求体：顶层 project、cloudaicompanionProject

@@ -19,6 +19,24 @@ import (
 // LoopMarker 是 CONNECT 请求里 Via 头的值。本程序的代理收到它，说明上游代理又指回了自己。
 const LoopMarker = "1.1 agy-rotate"
 
+// ProxyError 表示失败出在代理链路本身：连不上代理、代理认证失败、CONNECT 被拒。
+// 错误文本里永远不含代理的账号密码，上层据此把账号暂记为「代理连不上」而不是账号失效。
+type ProxyError struct {
+	Err error
+}
+
+func (e *ProxyError) Error() string { return e.Err.Error() }
+func (e *ProxyError) Unwrap() error { return e.Err }
+
+// NewProxyError 把一条说明包成代理错误。
+func NewProxyError(msg string) error { return &ProxyError{Err: errors.New(msg)} }
+
+// IsProxyError 判断错误链里是否有代理链路错误。
+func IsProxyError(err error) bool {
+	var pe *ProxyError
+	return errors.As(err, &pe)
+}
+
 const connectTimeout = 15 * time.Second // 连接代理、TLS 握手和 CONNECT 合计
 
 // DialFunc 与 net.Dialer.DialContext 同签名，HTTP 请求和 TCP 隧道共用。
@@ -51,7 +69,7 @@ func (d *dialer) dial(ctx context.Context, _, addr string) (net.Conn, error) {
 	nd := net.Dialer{KeepAlive: 30 * time.Second}
 	conn, err := nd.DialContext(ctx, "tcp", d.proxy.Host)
 	if err != nil {
-		return nil, fmt.Errorf("连接上游代理：%w", err)
+		return nil, &ProxyError{Err: fmt.Errorf("连接上游代理：%w", err)}
 	}
 	if d.proxy.Scheme == "https" {
 		conn = tls.Client(conn, &tls.Config{ServerName: d.proxy.Hostname(), RootCAs: d.roots})
@@ -64,7 +82,7 @@ func (d *dialer) dial(ctx context.Context, _, addr string) (net.Conn, error) {
 	}
 	if err != nil {
 		conn.Close()
-		return nil, fmt.Errorf("经上游代理连接 %s：%w", addr, err)
+		return nil, &ProxyError{Err: fmt.Errorf("经上游代理连接 %s：%w", addr, err)}
 	}
 	return conn, nil
 }
