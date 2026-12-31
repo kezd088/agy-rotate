@@ -1,7 +1,8 @@
 /* agy-pool 登录助手内容脚本。
    在 Google 登录页里做 DOM 填充和点击（等同密码管理器，不用 CDP 驱动登录），
    凭据从本机控制服务拿（经 background 中转，带随机令牌）。
-   遇到验证码、两步验证、辅助邮箱、设备确认等页面时停下并上报，等本人手动处理；不自动填验证码。 */
+   账号配了 totp_secret 时，在两步验证页本机按密钥算 6 位码填入（等同手机验证器 App）；
+   没配或遇到图片验证码、辅助邮箱、设备确认等页面时停下并上报，等本人手动处理。 */
 (function () {
   'use strict';
 
@@ -28,6 +29,7 @@
   }
 
   const rand = (a, b) => a + Math.floor(Math.random() * (b - a));
+  let lastTotp = '';
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // 人工接管让位：本人在这台机器上真实操作过（事件 isTrusted）就暂停自动流程 3 分钟。
@@ -139,6 +141,45 @@
     tile = document.querySelector(`div[data-email="${email}"]`);
     if (tile && isVisible(tile)) return tile;
     return null;
+  }
+
+  function visibleTotpInput() {
+    const el = document.querySelector('#totpPin, input[name="totpPin"], input[autocomplete="one-time-code"]');
+    return el && el.type !== 'hidden' && isVisible(el) ? el : null;
+  }
+
+  // 两步验证方式选择页：优先点「验证器 App」，没有就点「试试其他方式」
+  function findTotpChoice() {
+    if (!job || !job.totp) return null;
+    const cands = Array.from(document.querySelectorAll('a, button, [role="link"], [role="button"], li')).filter(isVisible);
+    const pick = (re) => cands.find((b) => re.test((b.textContent || '').replace(/\s+/g, ' ').trim()));
+    return (
+      pick(/^(google )?authenticator( app)?$|get a verification code from the google authenticator app|使用验证器|身份验证器/i) ||
+      pick(/^try another way$|^试试其他方式$/i) ||
+      null
+    );
+  }
+
+  function viewSummary() {
+    const txt = bodyText().replace(/\s+/g, ' ').trim();
+    const choices = [];
+    for (const el of document.querySelectorAll('button, [role="button"], a, [role="link"], li')) {
+      if (!isVisible(el)) continue;
+      const t = (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 48);
+      if (t && !choices.includes(t)) choices.push(t);
+      if (choices.length >= 14) break;
+    }
+    const inputs = Array.from(document.querySelectorAll('input')).filter(isVisible).map((i) => `${i.type || 'text'}#${i.id || ''}[${i.name || ''}]`).slice(0, 8);
+    return { text: txt.slice(0, 400), choices, inputs };
+  }
+
+  async function freshTotp() {
+    const r = await ask({ type: 'totp', last: lastTotp });
+    if (r && r.code) {
+      lastTotp = r.code;
+      return r.code;
+    }
+    return '';
   }
 
   // 已知需要本人处理的页面（不自动处理）
@@ -284,12 +325,57 @@
       });
     }
 
+    // 两步验证码输入框：有密钥就现算一个填入并提交
+    const totpIn = visibleTotpInput();
+    if (totpIn && job.totp) {
+      if (challengeFor) {
+        challengeFor = '';
+        sendEvent('resumed');
+      }
+      if (!totpIn.value) {
+        return void step('totp', async () => {
+          const code = await freshTotp();
+          if (!code) return;
+          if (await setVal(totpIn, code)) {
+            sendEvent('filled_totp');
+            await clickNext('#totpNext');
+          }
+        });
+      }
+      return;
+    }
+
+    // 两步验证方式选择页（有密钥才点进去）
+    const pick = findTotpChoice();
+    if (pick) {
+      if (challengeFor) {
+        challengeFor = '';
+        sendEvent('resumed');
+      }
+      const label = (pick.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+      // 行本身可能不吃点击，优先点行内的可点元素
+      const target = pick.matches('a, button, [role="link"], [role="button"]')
+        ? pick
+        : pick.querySelector('a, button, [role="link"], [role="button"]') || pick;
+      return void step('totpchoice', async () => {
+        await sleep(rand(400, 900));
+        try { target.scrollIntoView({ block: 'center' }); } catch { /* 忽略 */ }
+        const r = target.getBoundingClientRect();
+        const opts = { bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, view: window };
+        for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
+          try { target.dispatchEvent(new MouseEvent(t, opts)); } catch { /* 忽略 */ }
+        }
+        target.click();
+        sendEvent('totp_choice_clicked', { reason: label });
+      });
+    }
+
     // 没有可填的输入框：判断是不是需要本人处理的页面
     const stuck = detectChallenge();
     if (stuck) {
       if (challengeFor !== location.href) {
         challengeFor = location.href;
-        sendEvent('challenge', { reason: stuck });
+        sendEvent('challenge', { reason: stuck, view: viewSummary() });
       }
       return;
     }

@@ -14,6 +14,14 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       .catch((e) => sendResponse({ error: String((e && e.message) || e) }));
     return true;
   }
+  if (msg.type === 'totp') {
+    const last = msg.last ? `&last=${encodeURIComponent(msg.last)}` : '';
+    fetch(`${c.base}/totp?token=${encodeURIComponent(c.token)}${last}`, { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((j) => sendResponse(j))
+      .catch((e) => sendResponse({ error: String((e && e.message) || e) }));
+    return true;
+  }
   if (msg.type === 'event') {
     fetch(`${c.base}/event?token=${encodeURIComponent(c.token)}`, {
       method: 'POST',

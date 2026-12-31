@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { startProxyRelay } from './relay.mjs';
+import { totpCode, totpRemainingMs } from './totp.mjs';
 import { WARMUP_URL, WARMUP_SUCCESS_RE, parseProxy, sanitizeUrl } from './browser.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -119,9 +120,17 @@ async function stopChrome(child) {
   if (child.exitCode === null) kill('SIGKILL');
 }
 
-function startControlServer({ token, email, password, warmup, warmupSuccessRe, onEvent, onJob }) {
+function viewSummary(view, withText) {
+  const parts = [];
+  if (view.choices && view.choices.length) parts.push(`可见按钮/链接: ${view.choices.slice(0, 14).join(' | ')}`);
+  if (view.inputs && view.inputs.length) parts.push(`可见输入框: ${view.inputs.slice(0, 8).join(' ')}`);
+  if (withText && view.text) parts.push(`正文: ${view.text}`);
+  return parts.join('；') || '(无)';
+}
+
+function startControlServer({ token, email, password, totpSecret, warmup, warmupSuccessRe, onEvent, onJob }) {
   let active = true;
-  const server = http.createServer((req, res) => {
+  const server = http.createServer(async (req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
     if (u.searchParams.get('token') !== token) {
       res.writeHead(403);
@@ -133,10 +142,31 @@ function startControlServer({ token, email, password, warmup, warmupSuccessRe, o
       const payload = {
         active,
         email,
-        ...(active ? { password, warmup, warmupSuccessPattern: warmupSuccessRe.source } : {}),
+        ...(active ? { password, totp: !!totpSecret, warmup, warmupSuccessPattern: warmupSuccessRe.source } : {}),
       };
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
       res.end(JSON.stringify(payload));
+      return;
+    }
+    if (req.method === 'GET' && u.pathname === '/totp') {
+      // 两步验证页要 6 位码时现算一个（等同手机验证器）；last 是刚提交过的码时等下一轮再给
+      if (!totpSecret) {
+        res.writeHead(404, { 'content-type': 'application/json' });
+        res.end('{}');
+        return;
+      }
+      try {
+        let code = totpCode(totpSecret);
+        if (u.searchParams.get('last') === code) {
+          await new Promise((r) => setTimeout(r, totpRemainingMs() + 400));
+          code = totpCode(totpSecret);
+        }
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+        res.end(JSON.stringify({ code, remainingMs: totpRemainingMs() }));
+      } catch (e) {
+        res.writeHead(500, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: String((e && e.message) || e) }));
+      }
       return;
     }
     if (req.method === 'POST' && u.pathname === '/event') {
@@ -178,7 +208,7 @@ function startControlServer({ token, email, password, warmup, warmupSuccessRe, o
  */
 export async function extensionBrowserFlow(opts) {
   const {
-    url, email, password, proxyUrl = '', profileDir,
+    url, email, password, totpSecret = '', proxyUrl = '', profileDir,
     humanTimeoutMs = 600000, accountTimeoutMs = 300000,
     log = () => {}, signal,
     warmup = false, warmupUrl = WARMUP_URL, warmupSuccessRe = WARMUP_SUCCESS_RE,
@@ -200,6 +230,7 @@ export async function extensionBrowserFlow(opts) {
     token,
     email: email || '',
     password: password || '',
+    totpSecret: totpSecret || '',
     warmup: !!warmup,
     warmupSuccessRe,
     onEvent: (ev) => events.push(ev),
@@ -255,7 +286,7 @@ export async function extensionBrowserFlow(opts) {
       startUrl,
     ];
     child = spawn(chrome, args, {
-      stdio: process.env.AGY_CHROME_DEBUG ? ['ignore', 'ignore', 'inherit'] : 'ignore',
+      stdio: process.env.AGY_CHROME_DEBUG === '1' ? ['ignore', 'ignore', 'inherit'] : 'ignore',
       detached: process.platform !== 'win32',
     });
     let exited = false;
@@ -288,6 +319,7 @@ export async function extensionBrowserFlow(opts) {
             humanDeadline = Date.now() + humanTimeoutMs;
             log('human', email, '需要本人在这台机器的浏览器窗口里完成验证，完成后工具会自动继续');
             if (ev.url) log('browser', email, `当前页面: ${sanitizeUrl(ev.url)}`);
+            if (ev.view) log('browser', email, `页面线索: ${viewSummary(ev.view, !!process.env.AGY_CHROME_DEBUG)}`);
           }
           continue;
         }
@@ -295,6 +327,8 @@ export async function extensionBrowserFlow(opts) {
         else if (type === 'filled_password') log('browser', email, '已填写密码');
         else if (type === 'consent_clicked') log('browser', email, '已点击授权同意');
         else if (type === 'chooser_clicked') log('browser', email, '已选择账号');
+        else if (type === 'filled_totp') log('browser', email, '已填写两步验证码（本机按密钥计算）');
+        else if (type === 'totp_choice_clicked') log('browser', email, `已选择验证方式: ${String(ev.reason || '验证器')}`);
         else if (type === 'resumed' && challengeActive) {
           challengeActive = false;
           challengeNotified = false;

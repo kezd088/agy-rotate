@@ -64,10 +64,12 @@ export function parseProxy(proxyUrl, serverUrl) {
   };
 }
 
-export function secretList({ password, adminPassword, proxyUrl }) {
+export function secretList({ password, adminPassword, proxyUrl, totpSecret }) {
+  // totpSecret 是 2FA 密钥本身（不是 6 位码，码每秒在变），一并脱敏
   const list = [];
   if (password) list.push(password);
   if (adminPassword) list.push(adminPassword);
+  if (totpSecret) list.push(totpSecret);
   if (proxyUrl) {
     try {
       const u = new URL(proxyUrl);

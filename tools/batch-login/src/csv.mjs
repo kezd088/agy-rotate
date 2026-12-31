@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { isLikelyTotpSecret } from './totp.mjs';
 
 /** 把 CSV 文本解析成记录数组；支持引号、引号内逗号/换行、# 注释行和空行。 */
 export function parseCSV(text) {
@@ -91,7 +92,8 @@ export function parseCSV(text) {
 
 /**
  * 解析账号 CSV：首行表头，按表头名取值。
- * 返回 { rows, warnings }，每行 { email, password, recoveryEmail, note, proxyUrl }。
+ * 返回 { rows, warnings }，每行 { email, password, recoveryEmail, note, proxyUrl, totpSecret }。
+ * totp_secret 列可空：填了就在两步验证页自动算并填入 6 位码（等同手机验证器 App）。
  */
 export function parseAccounts(text) {
   const records = parseCSV(text);
@@ -106,6 +108,7 @@ export function parseAccounts(text) {
   const recoveryIdx = idx('recovery_email');
   const noteIdx = idx('note');
   const proxyIdx = idx('proxy_url');
+  const totpIdx = idx('totp_secret') >= 0 ? idx('totp_secret') : idx('totp');
   const warnings = [];
   const seen = new Set();
   const rows = [];
@@ -131,6 +134,11 @@ export function parseAccounts(text) {
       recoveryEmail: cell(recoveryIdx),
       note: cell(noteIdx),
       proxyUrl: cell(proxyIdx),
+      totpSecret: (() => {
+        const t = cell(totpIdx).replace(/[\s-]+/g, '').toUpperCase();
+        if (t && !isLikelyTotpSecret(t)) throw new Error(`CSV 第 ${r + 1} 条 (${email}) 的 totp_secret 不是合法的 base32 密钥`);
+        return t;
+      })(),
     });
   }
   if (rows.length === 0) throw new Error('账号 CSV 没有数据行');

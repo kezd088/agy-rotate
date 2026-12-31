@@ -24,7 +24,7 @@ export function expandHome(p) {
 const HELP = `用法: node tools/batch-login/login.mjs --accounts <csv> [选项]
 
 选项:
-  --accounts <path>             账号 CSV（必填）：email,password,recovery_email,note[,proxy_url]
+  --accounts <path>             账号 CSV（必填）：email,password,recovery_email,note[,proxy_url][,totp_secret]
   --server <url>                agy-rotate 看板地址（默认 http://127.0.0.1:18120）
   --admin-password-file <path>  管理员密码文件；或环境变量 AGY_ROTATE_ADMIN_PASSWORD
   --state-dir <path>            状态目录（默认 ~/.config/agy-pool/batch-login）
@@ -211,6 +211,7 @@ export async function processAccount(row, ctx) {
       warmup: opts.warmup,
       email,
       password: row.password,
+      totpSecret: row.totpSecret || '',
       proxyUrl: row.proxyUrl || proxyByEmail?.get(email) || globalProxy || '',
       serverUrl: opts.server,
       profileDir,
@@ -303,7 +304,7 @@ export async function runBatch(opts, { browserFlow, env = process.env, write = (
       if (u.username) globalSecrets.push(decodeURIComponent(u.username));
     } catch { /* 下面 parseProxy 会报 */ }
   }
-  for (const r of allRows) globalSecrets.push(...secretList({ password: r.password, proxyUrl: r.proxyUrl }));
+  for (const r of allRows) globalSecrets.push(...secretList({ password: r.password, proxyUrl: r.proxyUrl, totpSecret: r.totpSecret }));
   for (const p of proxyList) globalSecrets.push(...secretList({ proxyUrl: p }));
   const proxyByEmail = new Map();
   if (proxyList.length > 0) {
