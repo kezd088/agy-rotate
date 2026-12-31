@@ -294,7 +294,8 @@ func (c *call) send(ctx context.Context, token, project string) (*http.Response,
 }
 
 // bodyFor 返回发给 project 所属账号的请求体：顶层 project、cloudaicompanionProject
-// 与 project 不同（两者都非空）时改写，其余字段原样保留。
+// 为空或与 project 不同时改写，其余字段原样保留。上游要求带上账号的 project，
+// 空 project 会被拒（403 #3501）。
 func (c *call) bodyFor(project string) []byte {
 	if project == "" || c.fields == nil {
 		return c.body
@@ -302,7 +303,7 @@ func (c *call) bodyFor(project string) []byte {
 	var out map[string]json.RawMessage
 	for _, k := range []string{"project", "cloudaicompanionProject"} {
 		var v string
-		if json.Unmarshal(c.fields[k], &v) != nil || v == "" || v == project {
+		if json.Unmarshal(c.fields[k], &v) != nil || v == project {
 			continue
 		}
 		if out == nil {

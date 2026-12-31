@@ -52,11 +52,12 @@ type upstreamRecorder struct {
 }
 
 type recordedRequest struct {
-	Method string
-	Path   string
-	Query  string
-	Body   map[string]any
-	Raw    string
+	Method    string
+	Path      string
+	Query     string
+	Body      map[string]any
+	Raw       string
+	UserAgent string
 }
 
 func newUpstream(t *testing.T, h func(w http.ResponseWriter, r *http.Request)) (*httptest.Server, *upstreamRecorder) {
@@ -67,7 +68,7 @@ func newUpstream(t *testing.T, h func(w http.ResponseWriter, r *http.Request)) (
 		var body map[string]any
 		_ = json.Unmarshal(raw, &body)
 		rec.mu.Lock()
-		rec.requests = append(rec.requests, recordedRequest{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Body: body, Raw: string(raw)})
+		rec.requests = append(rec.requests, recordedRequest{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Body: body, Raw: string(raw), UserAgent: r.Header.Get("User-Agent")})
 		rec.mu.Unlock()
 		rec.handler(w, r)
 	}))
@@ -158,8 +159,11 @@ func TestChatNonStream(t *testing.T) {
 		t.Fatalf("上游请求数=%d", len(rec.requests))
 	}
 	got := rec.requests[0]
-	if got.Path != "/v1internal:generateContent" || got.Body["model"] != "gemini-helium-high" || got.Body["project"] != "" {
+	if got.Path != "/v1internal:generateContent" || got.Body["model"] != "gemini-helium-high" || got.Body["project"] != "proj-1" {
 		t.Fatalf("上游请求不符: %+v", got)
+	}
+	if !strings.HasPrefix(got.UserAgent, "antigravity/cli/") {
+		t.Fatalf("User-Agent 必须是 agy 身份（上游按它判许可证）: %q", got.UserAgent)
 	}
 	inner, _ := got.Body["request"].(map[string]any)
 	if inner["systemInstruction"] == nil || inner["generationConfig"] == nil {

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/riba2534/agy-rotate/internal/googleapi"
 	"github.com/riba2534/agy-rotate/internal/proxy"
 )
 
@@ -163,6 +164,8 @@ func (h *handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	upReq.RequestURI = path
 	upReq.Header.Set("Content-Type", "application/json")
+	// Cloud Code 按 User-Agent 判断客户端许可证；缺省 Go-http-client 会被上游 403 #3501 拒掉。
+	upReq.Header.Set("User-Agent", googleapi.CLIUserAgent())
 
 	uw := newUpstreamWriter(w, req.Model, req.Stream)
 	h.cfg.Forwarder.Forward(uw, upReq, path)
