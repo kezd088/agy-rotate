@@ -1,0 +1,45 @@
+name: 跟上上游
+
+on:
+  schedule:
+    - cron: "17 0 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache: true
+      - name: Merge upstream
+        id: merge
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/riba2534/agy-rotate.git
+          git fetch upstream main
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "已是最新" >> "$GITHUB_STEP_SUMMARY"
+            echo "latest=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git merge --no-edit upstream/main
+          git log -1 --oneline >> "$GITHUB_STEP_SUMMARY"
+          echo "latest=1" >> "$GITHUB_OUTPUT"
+      - name: Test
+        if: steps.merge.outputs.latest == '1'
+        run: go test -race ./... && go vet ./... && CGO_ENABLED=0 go build ./cmd/agy-rotate
+      - name: Push
+        if: steps.merge.outputs.latest == '1'
+        run: git push origin main
