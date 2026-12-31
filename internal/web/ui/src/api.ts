@@ -67,9 +67,6 @@ export type Call = {
   durationMs: number
   /** 多久开始有内容；没有内容是 0 */
   firstMs: number
-  /** 用了几次账号 */
-  tries: number
-  stream: boolean
   promptTokens: number
   completionTokens: number
   totalTokens: number

@@ -30,7 +30,8 @@ type upstreamWriter struct {
 	done    bool
 	usage   *openAIUsage
 	finishR string
-	cutOff  bool // 流式响应没等到上游的 finishReason 就结束了
+	why     string // 上游报错时记进调用记录的原因
+	cutOff  bool   // 流式响应没等到上游的 finishReason 就结束了
 }
 
 func newUpstreamWriter(w http.ResponseWriter, model string, stream bool) *upstreamWriter {
@@ -230,6 +231,7 @@ func (w *upstreamWriter) finish() {
 		return
 	}
 	writeOpenAIError(w.real, status, "upstream_error", errorMessage(status, w.buf.Bytes()))
+	w.why = loggedError(status, w.buf.Bytes())
 }
 
 func (w *upstreamWriter) finishJSON(status int) {
@@ -350,6 +352,20 @@ var (
 
 // errorMessage 从上游错误体里取一句可给调用方看的说明，并去掉令牌和邮箱。
 func errorMessage(status int, body []byte) string {
+	msg := statedError(body)
+	if msg == "" {
+		msg = strings.TrimSpace(string(body))
+	}
+	return cleanError(status, msg)
+}
+
+// loggedError 和 errorMessage 一样，但上游没给说明时只记状态：响应体里可能带着提问或回答，不能存下来。
+func loggedError(status int, body []byte) string {
+	return cleanError(status, statedError(body))
+}
+
+// statedError 取上游错误体里写明的说明；没有时为空。
+func statedError(body []byte) string {
 	msg := ""
 	var obj map[string]json.RawMessage
 	if json.Unmarshal(body, &obj) == nil {
@@ -375,9 +391,10 @@ func errorMessage(status int, body []byte) string {
 			}
 		}
 	}
-	if msg == "" {
-		msg = strings.TrimSpace(string(body))
-	}
+	return msg
+}
+
+func cleanError(status int, msg string) string {
 	msg = strings.Join(strings.Fields(msg), " ")
 	if msg == "" {
 		msg = fmt.Sprintf("上游返回 HTTP %d", status)

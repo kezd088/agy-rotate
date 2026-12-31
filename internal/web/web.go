@@ -166,7 +166,8 @@ func (s *server) routes() http.Handler {
 			KeyUsage []model.KeyUsageView `json:"keyUsage"`
 		}{State: st, KeyUsage: usage}, nil)
 	})
-	if s.cfg.Calls != nil {
+	// 里面有账号邮箱，和完整的 Key 一样只给登录后的看板
+	if s.cfg.Calls != nil && s.cfg.AdminAuth != nil {
 		mux.HandleFunc("GET /api/calls", s.listCalls)
 		mux.HandleFunc("GET /api/calls/hours", s.callHours)
 	}

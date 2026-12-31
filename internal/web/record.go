@@ -23,7 +23,8 @@ func (s *server) record(r *http.Request, detail string) {
 	}
 }
 
-// keyNames 返回按 ID 说出一把 Key 的函数：有名称写名称，没有写打码的 Key，不会带出完整的。
+// keyNames 返回按 ID 说出一把 Key 的函数：有名称写名称，没有写打码的 Key，不会带出完整的：
+// 太短的 Key 打码后仍露出大半，写 ID。
 func (s *server) keyNames(r *http.Request) func(id string) string {
 	names := map[string]string{}
 	if s.cfg.AddEvent != nil && s.cfg.KeyUsage != nil {
@@ -32,7 +33,7 @@ func (s *server) keyNames(r *http.Request) func(id string) string {
 			s.log.Warn("web: 取 Key 名称失败", "err", err)
 		}
 		for _, v := range views {
-			if names[v.KeyID] = v.Name; v.Name == "" {
+			if names[v.KeyID] = v.Name; v.Name == "" && !strings.HasSuffix(v.Key, "…") {
 				names[v.KeyID] = v.Key
 			}
 		}

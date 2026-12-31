@@ -165,8 +165,6 @@ var migrations = []string{
 		failed            INTEGER NOT NULL,
 		duration_ms       INTEGER NOT NULL,
 		first_ms          INTEGER NOT NULL,
-		tries             INTEGER NOT NULL,
-		stream            INTEGER NOT NULL,
 		prompt_tokens     INTEGER NOT NULL,
 		completion_tokens INTEGER NOT NULL,
 		total_tokens      INTEGER NOT NULL,

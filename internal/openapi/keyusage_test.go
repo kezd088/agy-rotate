@@ -158,7 +158,7 @@ func TestKeyUsageRecordedOnErrors(t *testing.T) {
 	if len(us.made) != 2 {
 		t.Fatalf("应有 2 条调用记录: %+v", us.made)
 	}
-	if c := us.made[0]; !c.Failed || c.Status != 429 || c.KeyID != KeyID("k") || c.Email != "secret@example.com" || c.Tries != 1 || c.Error != "quota exhausted" {
+	if c := us.made[0]; !c.Failed || c.Status != 429 || c.KeyID != KeyID("k") || c.Email != "secret@example.com" || c.Error != "quota exhausted" {
 		t.Fatalf("上游错误的调用记录: %+v", c)
 	}
 	if c := us.made[1]; !c.Failed || c.Status != 400 || c.Email != "" || c.Error != "请求体必须是 JSON 对象" {
@@ -184,6 +184,20 @@ func TestCallKeepsNoContent(t *testing.T) {
 	}
 	if b, _ := json.Marshal(c); strings.Contains(string(b), "内容") {
 		t.Fatalf("调用记录不能有提问和回答: %s", b)
+	}
+}
+
+func TestCallErrorKeepsNoBody(t *testing.T) {
+	up, _ := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		io.WriteString(w, `{"echo":"提问内容"}`)
+	})
+	h, us := testHandlerWithUsage(t, up.URL, []string{"k"})
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"gemini-helium-high","messages":[{"role":"user","content":"提问内容"}]}`))
+	req.Header.Set("Authorization", "Bearer k")
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	if len(us.made) != 1 || !us.made[0].Failed || us.made[0].Error != "上游返回 HTTP 400" {
+		t.Fatalf("上游没给说明时只记状态: %+v", us.made)
 	}
 }
 

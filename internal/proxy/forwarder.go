@@ -19,7 +19,6 @@ type Forwarder struct {
 // Trace 收下一次转发用了谁。只在 Forward 返回（或 panic）之后读。
 type Trace struct {
 	Email string // 最后一次用的账号
-	Tries int    // 用了几次账号
 }
 
 type traceKey struct{}

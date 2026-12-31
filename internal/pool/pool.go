@@ -36,7 +36,7 @@ const (
 	checkGap         = 200 * time.Millisecond // 每个后台检查 worker 相邻两次检查之间的间隔
 	tickInterval     = time.Minute
 	pruneAge         = 14 * 24 * time.Hour
-	eventLimit       = 200
+	eventLimit       = 50
 
 	defaultAccountMaxConcurrent = 2
 	defaultCheckConcurrency     = 8

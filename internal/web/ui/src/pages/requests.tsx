@@ -17,7 +17,7 @@ import {
 import { inOrder, type Sorting } from "@/components/kit/sort-key"
 import { DataTable, type Column } from "@/components/kit/table"
 import { FilterPick, TopBar } from "@/components/kit/topbar"
-import { Ago, Bone, Clip, Face, Figure, None, Tag, count, fullTime } from "@/components/kit/values"
+import { Ago, Bone, Clip, Face, Figure, None, Tag, fullTime } from "@/components/kit/values"
 import { Button } from "@/components/ui/button"
 import { labelOf as accountLabel, short, took } from "@/pool"
 import { useCallAsk } from "@/route"
@@ -359,12 +359,6 @@ export const RequestsPage = memo(function RequestsPage() {
               </Line>
               <Line name="HTTP 状态">
                 <Figure>{String(c.status)}</Figure>
-              </Line>
-              <Line name="试号次数">
-                <Figure>{count(c.tries)}</Figure>
-              </Line>
-              <Line name="返回方式">
-                <Tag tone="neutral">{c.stream ? "流式" : "一次返回"}</Tag>
               </Line>
             </Section>
           </div>

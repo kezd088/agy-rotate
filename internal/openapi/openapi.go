@@ -180,7 +180,6 @@ func (h *handler) chatCompletions(w http.ResponseWriter, r *http.Request, keyID 
 	sw := &statusWriter{ResponseWriter: w}
 	var (
 		reqModel string
-		stream   bool
 		usage    openAIUsage
 		cutOff   bool
 		trace    proxy.Trace
@@ -190,7 +189,7 @@ func (h *handler) chatCompletions(w http.ResponseWriter, r *http.Request, keyID 
 		defer func() {
 			failed := cutOff || sw.statusCode() >= 400
 			c := model.Call{
-				Time: start, KeyID: keyID, Model: clip(reqModel, 80), Email: trace.Email, Tries: trace.Tries, Stream: stream,
+				Time: start, KeyID: keyID, Model: clip(reqModel, 80), Email: trace.Email,
 				Status: sw.statusCode(), Failed: failed, DurationMS: time.Since(start).Milliseconds(),
 				PromptTokens: usage.PromptTokens, CompletionTokens: usage.CompletionTokens, TotalTokens: usage.TotalTokens,
 			}
@@ -224,7 +223,7 @@ func (h *handler) chatCompletions(w http.ResponseWriter, r *http.Request, keyID 
 		writeOpenAIError(sw, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
-	reqModel, stream = req.Model, req.Stream
+	reqModel = req.Model
 	if h.cfg.Forwarder == nil {
 		writeOpenAIError(sw, http.StatusServiceUnavailable, "service_unavailable", "转发器未配置")
 		return
@@ -247,6 +246,9 @@ func (h *handler) chatCompletions(w http.ResponseWriter, r *http.Request, keyID 
 	h.cfg.Forwarder.Forward(uw, upReq, path)
 	uw.finish()
 	cutOff = uw.cutOff
+	if uw.why != "" {
+		sw.why = uw.why
+	}
 	if uw.usage != nil {
 		usage = *uw.usage
 	}

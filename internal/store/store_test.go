@@ -295,7 +295,7 @@ func TestRequestCountsAndPrune(t *testing.T) {
 func TestCallsAndLastUses(t *testing.T) {
 	s := openTest(t)
 	now := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
-	ok := model.Call{Time: now, KeyID: "k1", Model: "m", Email: "a@x.com", Status: 200, DurationMS: 900, FirstMS: 300, Tries: 2, Stream: true, PromptTokens: 3, CompletionTokens: 2, TotalTokens: 5}
+	ok := model.Call{Time: now, KeyID: "k1", Model: "m", Email: "a@x.com", Status: 200, DurationMS: 900, FirstMS: 300, PromptTokens: 3, CompletionTokens: 2, TotalTokens: 5}
 	bad := model.Call{Time: now.Add(time.Minute), KeyID: "k1", Model: "m", Status: 403, Failed: true, Error: "没有权限"}
 	other := model.Call{Time: now.Add(2 * time.Minute), KeyID: "k2", Status: 503, Failed: true, Error: "没有可用账号"}
 	for _, c := range []model.Call{ok, bad, other} {

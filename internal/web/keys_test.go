@@ -201,8 +201,19 @@ func (f *fakeCalls) CallHours(_ context.Context, since, until time.Time) ([]mode
 
 func TestListCalls(t *testing.T) {
 	calls := &fakeCalls{}
-	e := newEnv(t, func(cfg *Config) { cfg.Calls = calls })
-	rec := e.do("GET", "/api/calls?key=k1&key=k2&model=m&result=failed&days=7&q=+x+&limit=99999", "", false)
+	if e := newEnv(t, func(cfg *Config) { cfg.Calls = calls }); e.do("GET", "/api/calls", "", false).Code != http.StatusNotFound ||
+		e.do("GET", "/api/calls/hours", "", false).Code != http.StatusNotFound {
+		t.Fatal("没设登录时不该给调用记录")
+	}
+	e := newAuthedEnv(t, "test-password-1")
+	e.srv.cfg.Calls = calls
+	e.h = e.srv.routes()
+	if rec := doAuthReq(e, "GET", "/api/calls", nil, ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("未登录取调用记录：%d", rec.Code)
+	}
+	_, in := mustAuthLogin(t, e, "test-password-1")
+	get := func(target string) *httptest.ResponseRecorder { return doAuthReq(e, "GET", target, in, "") }
+	rec := get("/api/calls?key=k1&key=k2&model=m&result=failed&days=7&q=+x+&limit=99999")
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "没有权限") {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
@@ -211,11 +222,11 @@ func TestListCalls(t *testing.T) {
 		got.Limit != maxCalls || time.Since(got.Since) > 7*24*time.Hour || time.Since(got.Since) < 6*24*time.Hour {
 		t.Fatalf("条件 %+v", got)
 	}
-	e.do("GET", "/api/calls?days=abc&limit=-1", "", false)
+	get("/api/calls?days=abc&limit=-1")
 	if got := calls.got; got.Failed != nil || got.Limit != defaultCalls || time.Since(got.Since) < 13*24*time.Hour {
 		t.Fatalf("默认条件 %+v", got)
 	}
-	if rec := e.do("GET", "/api/calls/hours", "", false); rec.Code != http.StatusOK || len(decode[[]model.CallHour](t, rec)) != 2 {
+	if rec := get("/api/calls/hours"); rec.Code != http.StatusOK || len(decode[[]model.CallHour](t, rec)) != 2 {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
 }
@@ -226,7 +237,7 @@ func TestOperationsRecorded(t *testing.T) {
 	e := newEnv(t, func(cfg *Config) {
 		cfg.Keys = keys
 		cfg.KeyUsage = func(context.Context) ([]model.KeyUsageView, error) {
-			return []model.KeyUsageView{{KeyID: "k1", Name: "测试", Key: "agy-…cret"}, {KeyID: "k2", Key: "agy-…wxyz"}}, nil
+			return []model.KeyUsageView{{KeyID: "k1", Name: "测试", Key: "agy-…cret"}, {KeyID: "k2", Key: "agy-…wxyz"}, {KeyID: "k3", Key: "abc…"}}, nil
 		}
 		cfg.AddEvent = func(_ context.Context, e model.Event) (int64, error) {
 			if e.Kind != model.EventOperate || e.Time.IsZero() {
@@ -242,10 +253,11 @@ func TestOperationsRecorded(t *testing.T) {
 	e.do("POST", "/api/key-groups/rename", `{"from":"丙","to":"丁"}`, true)
 	e.do("POST", "/api/keys/k2/enabled", `{"enabled":false}`, true)
 	e.do("DELETE", "/api/keys/k1", "", true)
+	e.do("POST", "/api/keys/k3/enabled", `{"enabled":true}`, true)
 	e.do("POST", "/api/settings", `{"threshold":0.2}`, true)
 	want := []string{
 		"新建 Key「测试」，分组「甲」", "Key「测试」 移出分组", "Key「测试」、Key「agy-…wxyz」 移到分组「丙」", "分组「丙」改名为「丁」",
-		"停用 Key「agy-…wxyz」", "删除 Key「测试」", "换号阈值改为 20%",
+		"停用 Key「agy-…wxyz」", "删除 Key「测试」", "启用 Key k3", "换号阈值改为 20%",
 	}
 	if strings.Join(said, "|") != strings.Join(want, "|") {
 		t.Fatalf("记了 %q", said)

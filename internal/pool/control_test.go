@@ -72,15 +72,15 @@ func TestStateViewAndNoTokenLeak(t *testing.T) {
 
 func TestStateEventsLimit(t *testing.T) {
 	e := newEnv(t, nil)
-	for range 210 {
+	for range 60 {
 		e.p.addEvent(model.EventError, "", "", "x")
 	}
 	s, err := e.p.State(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	eq(t, "事件数", len(s.Events), eventLimit)
-	eq(t, "最新的在前", s.Events[0].ID, int64(210))
+	eq(t, "事件数", len(s.Events), 50)
+	eq(t, "最新的在前", s.Events[0].ID, int64(60))
 	eq(t, "Accounts 非 nil", s.Accounts != nil, true)
 }
 

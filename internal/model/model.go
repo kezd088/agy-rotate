@@ -221,8 +221,6 @@ type Call struct {
 	Failed           bool      `json:"failed"`          // 和 KeyUsage.Errors 同一个口径
 	DurationMS       int64     `json:"durationMs"`
 	FirstMS          int64     `json:"firstMs"` // 多久开始有内容；没有内容时为 0
-	Tries            int       `json:"tries"`   // 用了几次账号
-	Stream           bool      `json:"stream"`
 	PromptTokens     int       `json:"promptTokens"`
 	CompletionTokens int       `json:"completionTokens"`
 	TotalTokens      int       `json:"totalTokens"`

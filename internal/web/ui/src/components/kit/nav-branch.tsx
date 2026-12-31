@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent } from "react"
+import { useId, useState, type KeyboardEvent, type MouseEvent } from "react"
 
 import { ChevronDownIcon, type LucideIcon } from "@/components/kit/icons"
 import {
@@ -17,9 +17,6 @@ export type NavChild = {
   /** 眼下进去是空的（搜索没命中）：变淡、点不了 */
   off?: boolean
 }
-
-/** 侧栏刚展开这么久以内的点击，仍算点在窄条上：人是冲着图标点的，还没看到子项 */
-const JUST_WIDENED = 500
 
 /** 侧栏里带子项的一项，放在官方 SidebarMenu 里，和一层的项并排（design/布局.md「侧栏导航」）。
     点它只展开、收起，不换页，人在不在这一项里都一样；整行和箭头是同一个键，要去哪一页点子项。
@@ -61,13 +58,6 @@ export function NavBranch({
   const narrow = state === "collapsed" && !isMobile
   const shown = open && !narrow
   const lit = inside && !shown
-  const widened = useRef(-Infinity)
-  useEffect(() => {
-    if (!narrow) return
-    return () => {
-      widened.current = performance.now()
-    }
-  }, [narrow])
 
   function go(e: MouseEvent<HTMLAnchorElement>) {
     onFollow(e)
@@ -80,7 +70,7 @@ export function NavBranch({
       setOpen(true)
       return
     }
-    setOpen(!open || performance.now() - widened.current < JUST_WIDENED)
+    setOpen(!open)
   }
   function key(e: KeyboardEvent) {
     if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return
@@ -92,6 +82,7 @@ export function NavBranch({
   return (
     <SidebarMenuItem data-expanded={shown || undefined}>
       <SidebarMenuButton
+        tooltip={name}
         data-action-id={actionId}
         isActive={lit}
         aria-current={lit || undefined}

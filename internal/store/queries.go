@@ -289,9 +289,9 @@ func (s *Store) LastUses(ctx context.Context) (map[model.Group]model.LastUse, er
 
 func (s *Store) AddCall(ctx context.Context, c model.Call) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO calls
-		(time, key_id, model, email, status, failed, duration_ms, first_ms, tries, stream, prompt_tokens, completion_tokens, total_tokens, error)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		nanos(c.Time), c.KeyID, c.Model, c.Email, c.Status, c.Failed, c.DurationMS, c.FirstMS, c.Tries, c.Stream,
+		(time, key_id, model, email, status, failed, duration_ms, first_ms, prompt_tokens, completion_tokens, total_tokens, error)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		nanos(c.Time), c.KeyID, c.Model, c.Email, c.Status, c.Failed, c.DurationMS, c.FirstMS,
 		c.PromptTokens, c.CompletionTokens, c.TotalTokens, c.Error)
 	return err
 }
@@ -323,7 +323,7 @@ func (s *Store) ListCalls(ctx context.Context, f model.CallFilter) (model.CallPa
 		where += " AND failed = ?"
 		args = append(args, *f.Failed)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, time, key_id, model, email, status, failed, duration_ms, first_ms, tries, stream,
+	rows, err := s.db.QueryContext(ctx, `SELECT id, time, key_id, model, email, status, failed, duration_ms, first_ms,
 		prompt_tokens, completion_tokens, total_tokens, error FROM calls
 		WHERE `+where+` ORDER BY time DESC, id DESC LIMIT ?`, append(args, f.Limit)...)
 	if err != nil {
@@ -335,7 +335,7 @@ func (s *Store) ListCalls(ctx context.Context, f model.CallFilter) (model.CallPa
 			c  model.Call
 			at sql.NullInt64
 		)
-		if err := rows.Scan(&c.ID, &at, &c.KeyID, &c.Model, &c.Email, &c.Status, &c.Failed, &c.DurationMS, &c.FirstMS, &c.Tries, &c.Stream,
+		if err := rows.Scan(&c.ID, &at, &c.KeyID, &c.Model, &c.Email, &c.Status, &c.Failed, &c.DurationMS, &c.FirstMS,
 			&c.PromptTokens, &c.CompletionTokens, &c.TotalTokens, &c.Error); err != nil {
 			return page, err
 		}
