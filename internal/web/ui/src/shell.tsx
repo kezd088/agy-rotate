@@ -14,6 +14,7 @@ import { IconKey, IconTip } from "@/components/kit/icon-key"
 import {
   HistoryIcon,
   HomeIcon,
+  ActivityIcon,
   KeyIcon,
   MoonIcon,
   SettingsIcon,
@@ -57,6 +58,7 @@ export const PAGE_ICON: Record<Page, LucideIcon> = {
   accounts: UsersIcon,
   machines: ToolboxIcon,
   keys: KeyIcon,
+  requests: ActivityIcon,
   docs: FileIcon,
   events: HistoryIcon,
   settings: SettingsIcon,

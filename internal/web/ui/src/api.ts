@@ -64,8 +64,20 @@ export type Call = {
   email?: string
   status: number
   failed: boolean
+  durationMs: number
+  /** 多久开始有内容；没有内容是 0 */
+  firstMs: number
+  /** 用了几次账号 */
+  tries: number
+  stream: boolean
+  promptTokens: number
+  completionTokens: number
+  totalTokens: number
   error?: string
 }
+/** total、errors 不受「只看成功、失败」影响；calls 是最新的那一段 */
+export type CallPage = { calls: Call[]; total: number; errors: number }
+export type CallHour = { time: string; requests: number; errors: number; firstMs: number }
 export type PoolState = {
   now: string
   /** 每组最近一次成功用的账号 */

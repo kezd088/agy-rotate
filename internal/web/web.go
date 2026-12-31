@@ -54,9 +54,11 @@ type Config struct {
 	PublicAPI    http.Handler  // 可选的 OpenAI 兼容模型接口，挂载在 /v1/
 	// KeyUsage 返回按调用方 Key 聚合的用量；为空时 /api/state 不带 keyUsage。
 	KeyUsage func(ctx context.Context) ([]model.KeyUsageView, error)
-	// Calls 查调用记录；为空时没有 GET /api/calls。
-	Calls  func(ctx context.Context, f model.CallFilter) ([]model.Call, error)
-	Models []string // 对外模型接口有哪些模型，给看板的接口文档用
+	// Calls 查调用记录；为空时没有 GET /api/calls 这几个接口。
+	Calls CallLog
+	// AddEvent 记看板上的操作；为空时不记。
+	AddEvent func(ctx context.Context, e model.Event) (int64, error)
+	Models   []string // 对外模型接口有哪些模型，给看板的接口文档用
 	// Keys 管理调用方 Key；为空时没有这几个接口。
 	Keys KeyAdmin
 	Log  *slog.Logger
@@ -166,6 +168,7 @@ func (s *server) routes() http.Handler {
 	})
 	if s.cfg.Calls != nil {
 		mux.HandleFunc("GET /api/calls", s.listCalls)
+		mux.HandleFunc("GET /api/calls/hours", s.callHours)
 	}
 	mux.HandleFunc("GET /api/login/{state}", s.loginStatus)
 	mux.HandleFunc("GET /oauth-callback", s.oauthCallback)
@@ -175,7 +178,7 @@ func (s *server) routes() http.Handler {
 		mux.Handle("POST /api/auth/logout", s.authMutation(s.authLogout))
 		mux.HandleFunc("GET /api/auth/me", s.authMe)
 		if s.cfg.GatewayAdmin != nil {
-			mux.Handle("/api/admin/", s.authenticatedAdmin(s.cfg.GatewayAdmin))
+			mux.Handle("/api/admin/", s.authenticatedAdmin(s.recordMachines(s.cfg.GatewayAdmin)))
 		}
 	}
 
@@ -383,7 +386,11 @@ func (s *server) setSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "threshold 必须在 0 到 0.9 之间")
 		return
 	}
-	s.reply(w, r, nil, s.cfg.Ctl.SetThreshold(r.Context(), *body.Threshold))
+	err := s.cfg.Ctl.SetThreshold(r.Context(), *body.Threshold)
+	if err == nil {
+		s.record(r, fmt.Sprintf("换号阈值改为 %.0f%%", *body.Threshold*100))
+	}
+	s.reply(w, r, nil, err)
 }
 
 func (s *server) importAccounts(w http.ResponseWriter, r *http.Request) {

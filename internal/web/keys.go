@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/riba2534/agy-rotate/internal/model"
@@ -41,6 +43,7 @@ func (s *server) createKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info("web: 已新建调用方 Key", "id", k.ID)
+	s.record(r, "新建 "+s.keyNames(r)(k.ID)+inGroup(body.Group))
 	writeJSON(w, http.StatusOK, map[string]string{"key": k.Key, "keyId": k.ID})
 }
 
@@ -52,7 +55,18 @@ func (s *server) setKeyLabel(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, maxBody, &body) {
 		return
 	}
-	s.replyKey(w, r, s.cfg.Keys.SetLabel(r.Context(), r.PathValue("id"), body.Name, body.Group))
+	id := r.PathValue("id")
+	was := s.keyNames(r)(id)
+	err := s.cfg.Keys.SetLabel(r.Context(), id, body.Name, body.Group)
+	if err == nil {
+		if now := s.keyNames(r)(id); now != was {
+			s.record(r, was+" 改名为 "+now)
+		}
+		if body.Group != nil {
+			s.record(r, moved(s.keyNames(r)(id), *body.Group))
+		}
+	}
+	s.replyKey(w, r, err)
 }
 
 func (s *server) setKeysGroup(w http.ResponseWriter, r *http.Request) {
@@ -63,7 +77,16 @@ func (s *server) setKeysGroup(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, maxBody, &body) {
 		return
 	}
-	s.replyKey(w, r, s.cfg.Keys.SetGroup(r.Context(), body.IDs, body.Group))
+	err := s.cfg.Keys.SetGroup(r.Context(), body.IDs, body.Group)
+	if err == nil && len(body.IDs) > 0 {
+		nameOf := s.keyNames(r)
+		names := make([]string, len(body.IDs))
+		for i, id := range body.IDs {
+			names[i] = nameOf(id)
+		}
+		s.record(r, moved(strings.Join(names, "、"), body.Group))
+	}
+	s.replyKey(w, r, err)
 }
 
 func (s *server) renameKeyGroup(w http.ResponseWriter, r *http.Request) {
@@ -74,7 +97,11 @@ func (s *server) renameKeyGroup(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, maxBody, &body) {
 		return
 	}
-	s.reply(w, r, nil, s.cfg.Keys.RenameGroup(r.Context(), body.From, body.To))
+	err := s.cfg.Keys.RenameGroup(r.Context(), body.From, body.To)
+	if err == nil && body.From != body.To {
+		s.record(r, "分组「"+body.From+"」改名为「"+body.To+"」")
+	}
+	s.reply(w, r, nil, err)
 }
 
 func (s *server) setKeyEnabled(w http.ResponseWriter, r *http.Request) {
@@ -91,14 +118,17 @@ func (s *server) setKeyEnabled(w http.ResponseWriter, r *http.Request) {
 	err := s.cfg.Keys.SetEnabled(r.Context(), r.PathValue("id"), *body.Enabled)
 	if err == nil {
 		s.log.Info("web: 调用方 Key 已改启停", "id", r.PathValue("id"), "enabled", *body.Enabled)
+		s.record(r, onOff(*body.Enabled)+" "+s.keyNames(r)(r.PathValue("id")))
 	}
 	s.replyKey(w, r, err)
 }
 
 func (s *server) deleteKey(w http.ResponseWriter, r *http.Request) {
+	name := s.keyNames(r)(r.PathValue("id"))
 	err := s.cfg.Keys.Delete(r.Context(), r.PathValue("id"))
 	if err == nil {
 		s.log.Info("web: 已删除调用方 Key", "id", r.PathValue("id"))
+		s.record(r, "删除 "+name)
 	}
 	s.replyKey(w, r, err)
 }
@@ -112,19 +142,47 @@ func (s *server) replyKey(w http.ResponseWriter, r *http.Request, err error) {
 	s.reply(w, r, nil, err)
 }
 
-// maxCalls 是一次最多返回的调用记录。
-const maxCalls = 500
+// CallLog 查调用记录。
+type CallLog interface {
+	ListCalls(ctx context.Context, f model.CallFilter) (model.CallPage, error)
+	CallHours(ctx context.Context, since, until time.Time) ([]model.CallHour, error)
+}
 
-// listCalls 返回近 7 天（含今天，和用量表的「近 7 天」同一段）的调用，新的在前。
-// key 只看一把 Key 的，failed=1 只看失败的。
+const (
+	defaultCalls = 500
+	maxCalls     = 5000
+	callDays     = 14 // 调用记录留多久，见 main 里的清理
+)
+
+// listCalls 返回近几天（含今天）的调用，新的在前。key、model 可以写几个；result=failed 只看失败的，ok 只看成功的。
 func (s *server) listCalls(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	number := func(name string, or, most int) int {
+		n, err := strconv.Atoi(q.Get(name))
+		if err != nil || n < 1 {
+			return or
+		}
+		return min(n, most)
+	}
 	y, m, d := s.now().Date()
-	calls, err := s.cfg.Calls(r.Context(), model.CallFilter{
-		KeyID:  q.Get("key"),
-		Failed: q.Get("failed") == "1",
-		Since:  time.Date(y, m, d-6, 0, 0, 0, 0, time.Local),
-		Limit:  maxCalls,
-	})
-	s.reply(w, r, calls, err)
+	f := model.CallFilter{
+		KeyIDs: q["key"],
+		Models: q["model"],
+		Query:  strings.TrimSpace(q.Get("q")),
+		Since:  time.Date(y, m, d-number("days", callDays, callDays)+1, 0, 0, 0, 0, time.Local),
+		Limit:  number("limit", defaultCalls, maxCalls),
+	}
+	if result := q.Get("result"); result == "failed" || result == "ok" {
+		failed := result == "failed"
+		f.Failed = &failed
+	}
+	page, err := s.cfg.Calls.ListCalls(r.Context(), f)
+	s.reply(w, r, page, err)
+}
+
+// callHours 返回最近 24 个整点小时的调用，最后一个是现在这一小时。
+func (s *server) callHours(w http.ResponseWriter, r *http.Request) {
+	now := s.now()
+	hours, err := s.cfg.Calls.CallHours(r.Context(), now.Add(-23*time.Hour), now)
+	s.reply(w, r, hours, err)
 }

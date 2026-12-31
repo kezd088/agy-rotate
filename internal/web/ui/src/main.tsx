@@ -12,6 +12,7 @@ import { EventsPage } from "@/pages/events"
 import { KeysPage } from "@/pages/keys"
 import { MachinesPage } from "@/pages/machines"
 import { OverviewPage } from "@/pages/overview"
+import { RequestsPage } from "@/pages/requests"
 import { SettingsPage } from "@/pages/settings"
 import { PAGE_NAME, hrefOf, usePage, type Page } from "@/route"
 import { Shell } from "@/shell"
@@ -27,6 +28,7 @@ const VIEWS = {
   accounts: AccountsPage,
   machines: MachinesPage,
   keys: KeysPage,
+  requests: RequestsPage,
   docs: DocsPage,
   events: EventsPage,
   settings: SettingsPage,

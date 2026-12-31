@@ -177,7 +177,11 @@ func (s *fakeStore) ListKeyUsage(_ context.Context) ([]model.KeyUsage, error) {
 
 func (s *fakeStore) AddCall(context.Context, model.Call) error { return nil }
 
-func (s *fakeStore) ListCalls(context.Context, model.CallFilter) ([]model.Call, error) {
+func (s *fakeStore) ListCalls(context.Context, model.CallFilter) (model.CallPage, error) {
+	return model.CallPage{}, nil
+}
+
+func (s *fakeStore) CallHours(context.Context, time.Time, time.Time) ([]model.CallHour, error) {
 	return nil, nil
 }
 

@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -186,18 +188,101 @@ func TestKeyRoutesNeedLogin(t *testing.T) {
 	}
 }
 
+type fakeCalls struct{ got model.CallFilter }
+
+func (f *fakeCalls) ListCalls(_ context.Context, got model.CallFilter) (model.CallPage, error) {
+	f.got = got
+	return model.CallPage{Calls: []model.Call{{ID: 1, KeyID: "k1", Failed: true, Status: 403, Error: "没有权限"}}, Total: 1, Errors: 1}, nil
+}
+
+func (f *fakeCalls) CallHours(_ context.Context, since, until time.Time) ([]model.CallHour, error) {
+	return []model.CallHour{{Time: since}, {Time: until}}, nil
+}
+
 func TestListCalls(t *testing.T) {
-	var got model.CallFilter
-	e := newEnv(t, func(cfg *Config) {
-		cfg.Calls = func(_ context.Context, f model.CallFilter) ([]model.Call, error) {
-			got = f
-			return []model.Call{{ID: 1, KeyID: "k1", Failed: true, Status: 403, Error: "没有权限"}}, nil
-		}
-	})
-	if rec := e.do("GET", "/api/calls?key=k1&failed=1", "", false); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "没有权限") {
+	calls := &fakeCalls{}
+	e := newEnv(t, func(cfg *Config) { cfg.Calls = calls })
+	rec := e.do("GET", "/api/calls?key=k1&key=k2&model=m&result=failed&days=7&q=+x+&limit=99999", "", false)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "没有权限") {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
-	if got.KeyID != "k1" || !got.Failed || got.Limit != maxCalls || time.Since(got.Since) > 7*24*time.Hour || time.Since(got.Since) < 6*24*time.Hour {
+	got := calls.got
+	if strings.Join(got.KeyIDs, ",") != "k1,k2" || strings.Join(got.Models, ",") != "m" || got.Query != "x" || got.Failed == nil || !*got.Failed ||
+		got.Limit != maxCalls || time.Since(got.Since) > 7*24*time.Hour || time.Since(got.Since) < 6*24*time.Hour {
 		t.Fatalf("条件 %+v", got)
+	}
+	e.do("GET", "/api/calls?days=abc&limit=-1", "", false)
+	if got := calls.got; got.Failed != nil || got.Limit != defaultCalls || time.Since(got.Since) < 13*24*time.Hour {
+		t.Fatalf("默认条件 %+v", got)
+	}
+	if rec := e.do("GET", "/api/calls/hours", "", false); rec.Code != http.StatusOK || len(decode[[]model.CallHour](t, rec)) != 2 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestOperationsRecorded(t *testing.T) {
+	var said []string
+	keys := &fakeKeys{}
+	e := newEnv(t, func(cfg *Config) {
+		cfg.Keys = keys
+		cfg.KeyUsage = func(context.Context) ([]model.KeyUsageView, error) {
+			return []model.KeyUsageView{{KeyID: "k1", Name: "测试", Key: "agy-…cret"}, {KeyID: "k2", Key: "agy-…wxyz"}}, nil
+		}
+		cfg.AddEvent = func(_ context.Context, e model.Event) (int64, error) {
+			if e.Kind != model.EventOperate || e.Time.IsZero() {
+				t.Errorf("事件 %+v", e)
+			}
+			said = append(said, e.Detail)
+			return 1, nil
+		}
+	})
+	e.do("POST", "/api/keys", `{"name":"测试","group":"甲"}`, true)
+	e.do("POST", "/api/keys/k1/label", `{"group":""}`, true)
+	e.do("POST", "/api/key-groups/set", `{"ids":["k1","k2"],"group":"丙"}`, true)
+	e.do("POST", "/api/key-groups/rename", `{"from":"丙","to":"丁"}`, true)
+	e.do("POST", "/api/keys/k2/enabled", `{"enabled":false}`, true)
+	e.do("DELETE", "/api/keys/k1", "", true)
+	e.do("POST", "/api/settings", `{"threshold":0.2}`, true)
+	want := []string{
+		"新建 Key「测试」，分组「甲」", "Key「测试」 移出分组", "Key「测试」、Key「agy-…wxyz」 移到分组「丙」", "分组「丙」改名为「丁」",
+		"停用 Key「agy-…wxyz」", "删除 Key「测试」", "换号阈值改为 20%",
+	}
+	if strings.Join(said, "|") != strings.Join(want, "|") {
+		t.Fatalf("记了 %q", said)
+	}
+	keys.err = model.ErrNotFound
+	e.do("DELETE", "/api/keys/k1", "", true)
+	if len(said) != len(want) {
+		t.Fatalf("没做成的不该记：%q", said[len(want):])
+	}
+}
+
+func TestMachineOperationsRecorded(t *testing.T) {
+	var said []string
+	e := newEnv(t, func(cfg *Config) {
+		cfg.AddEvent = func(_ context.Context, e model.Event) (int64, error) {
+			said = append(said, e.Detail)
+			return 1, nil
+		}
+	})
+	status, body := http.StatusOK, ""
+	h := e.srv.recordMachines(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		body = string(raw)
+		w.WriteHeader(status)
+	}))
+	do := func(method, path, body string) {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(method, path, strings.NewReader(body)))
+	}
+	do("POST", "/api/admin/machines/m1/enabled", `{"enabled":true}`)
+	if body != `{"enabled":true}` {
+		t.Fatalf("请求体没传下去：%q", body)
+	}
+	do("DELETE", "/api/admin/machines/m1", "")
+	do("GET", "/api/admin/machines", "")
+	status = http.StatusNotFound
+	do("DELETE", "/api/admin/machines/m2", "")
+	if strings.Join(said, "|") != "启用接入机器 m1|删除接入机器 m1" {
+		t.Fatalf("记了 %q", said)
 	}
 }

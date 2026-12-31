@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/riba2534/agy-rotate/internal/model"
@@ -295,17 +296,40 @@ func (s *Store) AddCall(ctx context.Context, c model.Call) error {
 	return err
 }
 
-// ListCalls 按时间倒序返回符合条件的调用。
-func (s *Store) ListCalls(ctx context.Context, f model.CallFilter) ([]model.Call, error) {
+// ListCalls 按时间倒序返回符合条件的调用，和总数。
+func (s *Store) ListCalls(ctx context.Context, f model.CallFilter) (model.CallPage, error) {
+	page := model.CallPage{Calls: []model.Call{}}
+	where, args := "time >= ?", []any{bound(f.Since)}
+	in := func(column string, values []string) {
+		if len(values) == 0 {
+			return
+		}
+		where += " AND " + column + " IN (?" + strings.Repeat(", ?", len(values)-1) + ")"
+		for _, v := range values {
+			args = append(args, v)
+		}
+	}
+	in("key_id", f.KeyIDs)
+	in("model", f.Models)
+	if f.Query != "" {
+		where += " AND instr(lower(model || char(10) || email || char(10) || error), lower(?)) > 0"
+		args = append(args, f.Query)
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(failed), 0) FROM calls WHERE `+where, args...).
+		Scan(&page.Total, &page.Errors); err != nil {
+		return page, err
+	}
+	if f.Failed != nil {
+		where += " AND failed = ?"
+		args = append(args, *f.Failed)
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, time, key_id, model, email, status, failed, duration_ms, first_ms, tries, stream,
 		prompt_tokens, completion_tokens, total_tokens, error FROM calls
-		WHERE time >= ? AND (? = '' OR key_id = ?) AND (NOT ? OR failed) ORDER BY time DESC, id DESC LIMIT ?`,
-		bound(f.Since), f.KeyID, f.KeyID, f.Failed, f.Limit)
+		WHERE `+where+` ORDER BY time DESC, id DESC LIMIT ?`, append(args, f.Limit)...)
 	if err != nil {
-		return nil, err
+		return page, err
 	}
 	defer rows.Close()
-	out := []model.Call{}
 	for rows.Next() {
 		var (
 			c  model.Call
@@ -313,10 +337,47 @@ func (s *Store) ListCalls(ctx context.Context, f model.CallFilter) ([]model.Call
 		)
 		if err := rows.Scan(&c.ID, &at, &c.KeyID, &c.Model, &c.Email, &c.Status, &c.Failed, &c.DurationMS, &c.FirstMS, &c.Tries, &c.Stream,
 			&c.PromptTokens, &c.CompletionTokens, &c.TotalTokens, &c.Error); err != nil {
-			return nil, err
+			return page, err
 		}
 		c.Time = fromNanos(at)
-		out = append(out, c)
+		page.Calls = append(page.Calls, c)
+	}
+	return page, rows.Err()
+}
+
+// CallHours 返回 since 到 until 每小时的调用，没有调用的小时也有一条；早于第一条记录的小时不返回。
+func (s *Store) CallHours(ctx context.Context, since, until time.Time) ([]model.CallHour, error) {
+	out := []model.CallHour{}
+	var first sql.NullInt64
+	if err := s.db.QueryRowContext(ctx, `SELECT MIN(time) FROM calls`).Scan(&first); err != nil || !first.Valid {
+		return out, err
+	}
+	at := since.Truncate(time.Hour)
+	if from := fromNanos(first).Truncate(time.Hour); from.After(at) {
+		at = from
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT time / ?, COUNT(*), SUM(failed),
+		CAST(COALESCE(AVG(CASE WHEN NOT failed AND first_ms > 0 THEN first_ms END), 0) AS INTEGER)
+		FROM calls WHERE time >= ? GROUP BY 1`, int64(time.Hour), bound(at))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	got := map[int64]model.CallHour{}
+	for rows.Next() {
+		var (
+			hour int64
+			h    model.CallHour
+		)
+		if err := rows.Scan(&hour, &h.Requests, &h.Errors, &h.FirstMS); err != nil {
+			return nil, err
+		}
+		got[hour] = h
+	}
+	for ; !at.After(until); at = at.Add(time.Hour) {
+		h := got[at.UnixNano()/int64(time.Hour)]
+		h.Time = at
+		out = append(out, h)
 	}
 	return out, rows.Err()
 }

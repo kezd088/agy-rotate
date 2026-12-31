@@ -41,8 +41,10 @@ type Store interface {
 	ListKeyUsage(ctx context.Context) ([]KeyUsage, error)
 	// AddCall 忽略 c.ID。
 	AddCall(ctx context.Context, c Call) error
-	// ListCalls 按时间倒序返回符合条件的调用。
-	ListCalls(ctx context.Context, f CallFilter) ([]Call, error)
+	// ListCalls 按时间倒序返回符合条件的调用，和总数。
+	ListCalls(ctx context.Context, f CallFilter) (CallPage, error)
+	// CallHours 返回 since 到 until 每小时的调用，没有调用的小时也有一条；早于第一条记录的小时不返回。
+	CallHours(ctx context.Context, since, until time.Time) ([]CallHour, error)
 
 	// GetSetting 不存在时返回 ""、nil。
 	GetSetting(ctx context.Context, key string) (string, error)

@@ -31,6 +31,7 @@ func (s *server) authLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "密码错误或登录暂时被限速")
 		return
 	}
+	s.record(r, "登录看板")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "csrf": csrf})
 }
 

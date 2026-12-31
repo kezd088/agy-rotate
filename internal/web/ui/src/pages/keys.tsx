@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react"
 
 import { toast } from "sonner"
 
-import { api, whyOf, type Call, type Counts, type KeyUsage } from "@/api"
+import { api, whyOf, type CallPage, type Counts, type KeyUsage } from "@/api"
 import { copyAndTell } from "@/components/kit/copy"
 import { Drawer, DrawerHead, KeyNums, Line, Section, SmallTable } from "@/components/kit/drawer"
 import { FormDialog } from "@/components/kit/form-dialog"
@@ -58,7 +58,7 @@ import { RemoveDialog } from "@/confirm"
 import { EditGroup, EditKey, MoveKeys, NewKeyFlow } from "@/pages/key-forms"
 import { depthOf, flatOf, leavesInOrder, leavesOf, pathsOf, treeOf, type Row } from "@/pages/key-tree"
 import { short, timeOf } from "@/pool"
-import { usePage } from "@/route"
+import { goCalls, usePage } from "@/route"
 import { useAway } from "@/stage"
 import { loadPool, useNow, useStore } from "@/store"
 
@@ -314,15 +314,15 @@ async function moveTo(who: KeyUsage[], group: string) {
 
 /** 近 7 天每次出错的时间、模型和原因；换一把 Key 就重新取 */
 function Errors({ of, now }: { of: KeyUsage; now: number }) {
-  const [calls, setCalls] = useState<Call[] | null>(null)
+  const [page, setPage] = useState<CallPage | null>(null)
   const [why, setWhy] = useState<string | null>(null)
   const [turn, setTurn] = useState(0)
   useEffect(() => {
     let gone = false
-    api<Call[]>("GET", `/api/calls?failed=1&key=${encodeURIComponent(of.keyId)}`).then(
+    api<CallPage>("GET", `/api/calls?result=failed&days=7&key=${encodeURIComponent(of.keyId)}`).then(
       (got) => {
         if (gone) return
-        setCalls(got)
+        setPage(got)
         setWhy(null)
       },
       (error) => !gone && setWhy(whyOf(error))
@@ -332,9 +332,10 @@ function Errors({ of, now }: { of: KeyUsage; now: number }) {
     }
     // 又多了错误就重取
   }, [of.keyId, of.week.errors, turn])
+  const calls = page?.calls
   if (why && !calls) return <Failed say why={why} onRetry={() => setTurn((n) => n + 1)} actionId="key-errors" />
   // 开始记原因之前出的错，只有次数
-  const untold = calls ? of.week.errors - calls.length : 0
+  const untold = page ? of.week.errors - page.errors : 0
   return (
     <>
       {(!calls || calls.length > 0) && (
@@ -351,8 +352,8 @@ function Errors({ of, now }: { of: KeyUsage; now: number }) {
           ]}
         />
       )}
-      {untold > 0 && calls!.length < 500 && (
-        <p className="text-muted-foreground">{`${calls!.length ? "另有 " : ""}${count(untold)} 次当时没记原因`}</p>
+      {untold > 0 && (
+        <p className="text-muted-foreground">{`${page!.errors ? "另有 " : ""}${count(untold)} 次当时没记原因`}</p>
       )}
     </>
   )
@@ -611,7 +612,10 @@ export const KeysPage = memo(function KeysPage() {
                 name={labelOf(k)}
                 sub={k.name ? k.key : null}
                 actionId="key"
-                keys={keysOf(k)}
+                keys={[
+                  ...keysOf(k),
+                  { id: "calls", icon: ActivityIcon, name: "请求明细", onClick: () => goCalls({ key: k.keyId }) },
+                ]}
               >
                 <StatusTag k={k} />
               </DrawerHead>

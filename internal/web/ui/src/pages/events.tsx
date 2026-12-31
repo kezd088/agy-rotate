@@ -23,6 +23,7 @@ const KINDS: Record<string, { name: string; tone: Tone }> = {
   cooldown: { name: "冷却", tone: "cyan" },
   status: { name: "状态变化", tone: "violet" },
   account: { name: "账号", tone: "pink" },
+  operate: { name: "操作", tone: "success" },
   error: { name: "错误", tone: "destructive" },
 }
 export const kindOf = (id: string) =>

@@ -310,18 +310,23 @@ func TestCallsAndLastUses(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for i := range got {
-			got[i].ID = 0
+		for i := range got.Calls {
+			got.Calls[i].ID = 0
 		}
-		return got
+		return got.Calls
 	}
+	yes, no := true, false
 	for _, tc := range []struct {
 		f    model.CallFilter
 		want []model.Call
 	}{
 		{model.CallFilter{}, []model.Call{other, bad, ok}},
-		{model.CallFilter{KeyID: "k1"}, []model.Call{bad, ok}},
-		{model.CallFilter{KeyID: "k1", Failed: true}, []model.Call{bad}},
+		{model.CallFilter{KeyIDs: []string{"k1"}}, []model.Call{bad, ok}},
+		{model.CallFilter{KeyIDs: []string{"k1", "k2"}, Models: []string{"m"}}, []model.Call{bad, ok}},
+		{model.CallFilter{Query: "A@X"}, []model.Call{ok}},
+		{model.CallFilter{Query: "%"}, []model.Call{}},
+		{model.CallFilter{Failed: &no}, []model.Call{ok}},
+		{model.CallFilter{KeyIDs: []string{"k1"}, Failed: &yes}, []model.Call{bad}},
 		{model.CallFilter{Since: now.Add(90 * time.Second)}, []model.Call{other}},
 	} {
 		if got := list(tc.f); !reflect.DeepEqual(got, tc.want) {
@@ -553,5 +558,42 @@ func TestKeyUsageUpsertAndList(t *testing.T) {
 	}
 	if rows, err := s3.ListKeyUsage(ctx); err != nil || len(rows) != 1 || rows[0].TotalTokens != 5 {
 		t.Fatalf("重开后: %+v err %v", rows, err)
+	}
+}
+
+func TestCallTotalsAndHours(t *testing.T) {
+	s := openTest(t)
+	now := time.Date(2026, 12, 31, 10, 30, 0, 0, time.UTC)
+	if got, err := s.CallHours(ctx, now.Add(-23*time.Hour), now); err != nil || len(got) != 0 {
+		t.Fatalf("还没有记录：%v %v", got, err)
+	}
+	for _, c := range []model.Call{
+		{Time: now.Add(-3 * time.Hour), KeyID: "k1", FirstMS: 100},
+		{Time: now.Add(-3 * time.Hour), KeyID: "k1", FirstMS: 300},
+		{Time: now.Add(-3 * time.Hour), KeyID: "k1", FirstMS: 9000, Failed: true},
+		{Time: now, KeyID: "k1", Failed: true},
+	} {
+		if err := s.AddCall(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	yes := true
+	page, err := s.ListCalls(ctx, model.CallFilter{Failed: &yes, Limit: 1})
+	if err != nil || len(page.Calls) != 1 || page.Total != 4 || page.Errors != 2 {
+		t.Fatalf("总数不受条数和成败影响：%+v %v", page, err)
+	}
+	got, err := s.CallHours(ctx, now.Add(-23*time.Hour), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(h int) time.Time { return time.Date(2026, 12, 31, h, 0, 0, 0, time.UTC) }
+	want := []model.CallHour{{Time: at(7), Requests: 3, Errors: 1, FirstMS: 200}, {Time: at(8)}, {Time: at(9)}, {Time: at(10), Requests: 1, Errors: 1}}
+	if len(got) != len(want) {
+		t.Fatalf("got %+v", got)
+	}
+	for i, w := range want {
+		if g := got[i]; !g.Time.Equal(w.Time) || g.Requests != w.Requests || g.Errors != w.Errors || g.FirstMS != w.FirstMS {
+			t.Errorf("第 %d 个 %+v，要 %+v", i, g, w)
+		}
 	}
 }

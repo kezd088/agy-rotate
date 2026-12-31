@@ -86,6 +86,9 @@ export function until(at: number, now: number) {
   return `${Math.round(minutes / 60 / 24)}d`
 }
 
+/** 850ms、2.1s */
+export const took = (ms: number) => (ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`)
+
 /** 1.2K、3.4M */
 export function short(n: number) {
   for (const [unit, size] of [

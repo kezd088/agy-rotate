@@ -1,9 +1,11 @@
-import { memo, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react"
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react"
 import { toast } from "sonner"
 
-import { api, whyOf, type Account, type PoolState } from "@/api"
+import { api, whyOf, type Account, type CallHour, type PoolState } from "@/api"
+import { COUNTS, ChartRow, LineChart, StackChart, type ChartFormat, type ChartSeriesList } from "@/components/kit/chart"
 import {
   ActivityIcon,
+  CheckCircleIcon,
   ChevronRightIcon,
   ClockIcon,
   HistoryIcon,
@@ -32,9 +34,10 @@ import {
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { contentOf, kindOf } from "@/pages/events"
-import { GROUPS, STATUSES, WINDOWS, isUsable, labelOf, quotaOf, statusOf } from "@/pool"
+import { GROUPS, STATUSES, WINDOWS, isUsable, labelOf, quotaOf, statusOf, took } from "@/pool"
 import { QuotaLeft } from "@/quota"
-import { goAccounts, hrefOf, type Ask } from "@/route"
+import { goAccounts, goCalls, hrefOf, type Ask } from "@/route"
+import { useAway } from "@/stage"
 import { loadMachines, loadPool, reloadPool, useNow, useStore, type Load } from "@/store"
 
 /** 总览里的一块：头上图标、名字，右边放这一块的主要的数或去别页的键 */
@@ -217,7 +220,9 @@ const Fact = ({ icon: Icon, name, children }: { icon: LucideIcon; name: string; 
   </div>
 )
 
-function Gateway() {
+function Gateway({ trend: { hours, load: trendLoad, retry } }: { trend: ReturnType<typeof useHours> }) {
+  const all = hours?.reduce((n, h) => n + h.requests, 0) ?? 0
+  const failed = hours?.reduce((n, h) => n + h.errors, 0) ?? 0
   const { pool, load, why, updatedAt, machines, sessions, machineLoad } = useStore()
   const now = useNow()
   const waiting = <None is="loading" />
@@ -234,6 +239,28 @@ function Gateway() {
             <Tag tone="success" dot>
               正常
             </Tag>
+          )}
+        </Fact>
+        <Fact icon={CheckCircleIcon} name="24h 成功率">
+          {!hours ? (
+            trendLoad === "error" ? <Failed onRetry={retry} actionId="overview-rate" /> : waiting
+          ) : !all ? (
+            <None />
+          ) : (
+            <>
+              {failed > 0 && (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  data-action-id="overview.failed"
+                  onClick={() => goCalls({ result: "failed" })}
+                >
+                  {`${count(failed)} 次失败`}
+                </Button>
+              )}
+              {/* 往下取，有失败就不会写成 100% */}
+              <Figure>{`${Math.floor(((all - failed) / all) * 1000) / 10}%`}</Figure>
+            </>
           )}
         </Fact>
         <Fact icon={RouteIcon} name="活跃会话">
@@ -329,10 +356,63 @@ function Events({ pool, load, now }: { pool: PoolState | null; load: Load; now: 
   )
 }
 
+const RESULTS: ChartSeriesList = [
+  { id: "ok", name: "成功", tone: "info" },
+  { id: "failed", name: "失败", tone: "pink" },
+]
+const FIRST: ChartSeriesList = [{ id: "first", name: "首字等待", tone: "violet" }]
+const SECONDS: ChartFormat = { full: took, short: (n) => `${n / 1000}s` }
+
+/** 近 24 小时每小时的请求和首字等待；和请求明细同一份记录 */
+function Trends({ hours, load, retry }: { hours: CallHour[] | null; load: Load; retry: () => void }) {
+  const results = useMemo(
+    () =>
+      (hours ?? []).map((h) => ({ at: Date.parse(h.time), values: { ok: h.requests - h.errors, failed: h.errors } })),
+    [hours]
+  )
+  const first = useMemo(
+    () => (hours ?? []).map((h) => ({ at: Date.parse(h.time), values: { first: h.firstMs || null } })),
+    [hours]
+  )
+  const same = { every: "hour" as const, state: load, onRetry: retry }
+  return (
+    <ChartRow>
+      <StackChart {...same} name="24h 请求" points={results} series={RESULTS} format={COUNTS} actionId="overview-requests" />
+      <LineChart {...same} name="24h 首字等待" points={first} series={FIRST} format={SECONDS} actionId="overview-first" />
+    </ChartRow>
+  )
+}
+
+/** 总览开着时跟着号池一起重取 */
+function useHours() {
+  const { updatedAt } = useStore()
+  const away = useAway()
+  const [hours, setHours] = useState<CallHour[] | null>(null)
+  const [load, setLoad] = useState<Load>("loading")
+  const [turn, setTurn] = useState(0)
+  useEffect(() => {
+    if (away) return
+    let gone = false
+    api<CallHour[]>("GET", "/api/calls/hours").then(
+      (got) => {
+        if (gone) return
+        setHours(got)
+        setLoad("ready")
+      },
+      () => !gone && setLoad("error")
+    )
+    return () => {
+      gone = true
+    }
+  }, [away, updatedAt, turn])
+  return { hours, load, retry: () => setTurn((n) => n + 1) }
+}
+
 export const OverviewPage = memo(function OverviewPage() {
   const { pool, load } = useStore()
   const now = useNow()
   const [asking, setAsking] = useState(false)
+  const trend = useHours()
 
   async function refreshAll() {
     setAsking(true)
@@ -359,7 +439,10 @@ export const OverviewPage = memo(function OverviewPage() {
           <div className="grid shrink-0 gap-4 lg:grid-cols-3">
             <Accounts pool={pool} load={load} />
             <Current pool={pool} load={load} now={now} />
-            <Gateway />
+            <Gateway trend={trend} />
+          </div>
+          <div className="shrink-0">
+            <Trends {...trend} />
           </div>
           <Events pool={pool} load={load} now={now} />
         </div>

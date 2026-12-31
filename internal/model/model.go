@@ -119,6 +119,7 @@ const (
 	EventStatus   = "status"   // 账号状态变化
 	EventAccount  = "account"  // 新增、导入、删除、启用、禁用账号
 	EventError    = "error"    // 其他值得展示的错误
+	EventOperate  = "operate"  // 看板上的操作：登录、改 Key、改设置、管机器。账号的操作记在 account
 )
 
 // Event 是看板上展示的一条事件。
@@ -230,10 +231,27 @@ type Call struct {
 
 // CallFilter 是查 Call 的条件，零值的那几项不限。
 type CallFilter struct {
-	KeyID  string
-	Failed bool // 只要失败的
+	KeyIDs []string
+	Models []string
+	Query  string // 模型、账号或失败原因里含有它，不分大小写
+	Failed *bool  // 只要失败的或只要成功的
 	Since  time.Time
 	Limit  int
+}
+
+// CallPage 是查到的调用和总数。
+type CallPage struct {
+	Calls  []Call `json:"calls"`  // 最新的 Limit 条
+	Total  int    `json:"total"`  // 除 Failed 外，符合其余条件的条数
+	Errors int    `json:"errors"` // 其中失败的
+}
+
+// CallHour 是一个整点小时里的调用。
+type CallHour struct {
+	Time     time.Time `json:"time"`
+	Requests int       `json:"requests"`
+	Errors   int       `json:"errors"`
+	FirstMS  int64     `json:"firstMs"` // 成功的调用平均多久开始有内容；没有时为 0
 }
 
 // LastUse 是某个分组最近一次成功的请求用的账号。
