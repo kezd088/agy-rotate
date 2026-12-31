@@ -24,22 +24,10 @@ jobs:
           cache: true
       - name: Merge upstream
         id: merge
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git remote add upstream https://github.com/riba2534/agy-rotate.git
-          git fetch upstream main
-          if git merge-base --is-ancestor upstream/main HEAD; then
-            echo "已是最新" >> "$GITHUB_STEP_SUMMARY"
-            echo "latest=0" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          git merge --no-edit upstream/main
-          git log -1 --oneline >> "$GITHUB_STEP_SUMMARY"
-          echo "latest=1" >> "$GITHUB_OUTPUT"
+        run: .github/scripts/sync-upstream.sh
       - name: Test
         if: steps.merge.outputs.latest == '1'
-        run: go test -race ./... && go vet ./... && CGO_ENABLED=0 go build ./cmd/agy-rotate
+        run: bash .github/scripts/sync-upstream.test.sh && go test -race ./... && go vet ./... && CGO_ENABLED=0 go build ./cmd/agy-rotate
       - name: Push
         if: steps.merge.outputs.latest == '1'
         run: git push origin main
