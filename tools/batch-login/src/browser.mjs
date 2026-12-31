@@ -197,6 +197,7 @@ export async function defaultBrowserFlow(opts) {
     screenshots = false, screenshotDir,
     log = () => {}, signal, registerContext,
     chromium: chromiumOverride,
+    channel = 'auto',
     warmup = false,
     warmupUrl = WARMUP_URL,
     warmupSuccessRe = WARMUP_SUCCESS_RE,
@@ -221,7 +222,21 @@ export async function defaultBrowserFlow(opts) {
     args: ['--disable-http2'],
     ...(proxy ? { proxy } : {}),
   };
-  const context = await chromium.launchPersistentContext(profileDir, launchOpts);
+  // auto 优先用本机真实 Chrome：Playwright 自带的 Chrome for Testing 会被 Google 判
+  // 「This browser or app may not be secure」直接拒绝登录；没装 Chrome 再回退自带内核。
+  let context;
+  if (channel === 'chrome') {
+    context = await chromium.launchPersistentContext(profileDir, { ...launchOpts, channel: 'chrome' });
+  } else if (channel === 'chromium') {
+    context = await chromium.launchPersistentContext(profileDir, launchOpts);
+  } else {
+    try {
+      context = await chromium.launchPersistentContext(profileDir, { ...launchOpts, channel: 'chrome' });
+    } catch (err) {
+      if (!/not found|doesn't exist|ENOENT/i.test(String(err?.message))) throw err;
+      context = await chromium.launchPersistentContext(profileDir, launchOpts);
+    }
+  }
   if (registerContext) registerContext(context);
   const page = context.pages()[0] || await context.newPage();
   try {

@@ -57,6 +57,7 @@ node tools/batch-login/login.mjs \
 | `--min-delay` / `--max-delay` | 账号间随机间隔，默认 5 / 15 秒 |
 | `--admin-password-file <path>` | 看板开启管理员登录时读密码文件（也可用环境变量 `AGY_ROTATE_ADMIN_PASSWORD`） |
 | `--headless` | 无头模式（默认 headed，便于本人接管验证码） |
+| `--channel <auto\|chrome\|chromium>` | 浏览器内核，默认 `auto`（有本机 Chrome 用 Chrome）。Playwright 自带的 Chrome for Testing 会被 Google 判「不安全的浏览器」拒绝登录 |
 | `--warmup` | 首登养号：不连看板、不走 OAuth，用同一 profile 和代理直接登录 `accounts.google.com` |
 
 运行中断或失败后再跑同一条命令即可：`success` 的跳过，`needs_human` / `failed` / 待处理的重试。按 Ctrl+C 会关闭浏览器并保存 ledger。

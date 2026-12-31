@@ -37,6 +37,7 @@ const HELP = `用法: node tools/batch-login/login.mjs --accounts <csv> [选项]
   --proxies <path>              代理表（每行一个 http(s)://user:pass@host:port），按账号顺序分配；CSV 的 proxy_url 列优先
   --proxy <url>                 全局代理（前面的优先）
   --headless                    无头模式（默认 headed，便于本人接管验证码）
+  --channel <auto|chrome|chromium>  浏览器内核（默认 auto：有本机 Chrome 用 Chrome，没装再回退 Playwright 自带）
   --warmup                      首登养号：不连看板、不走 OAuth，用同一 profile 和代理直接登录 accounts.google.com
   --resume                      默认开启：跳过 success，重试 needs_human / failed / pending
   -h, --help                    显示帮助
@@ -59,12 +60,13 @@ export function parseArgs(argv) {
     proxy: '',
     proxies: '',
     headless: false,
+    channel: 'auto',
     warmup: false,
     help: false,
   };
   const takesValue = new Set([
     'accounts', 'server', 'admin-password-file', 'state-dir', 'concurrency', 'only',
-    'human-timeout', 'account-timeout', 'min-delay', 'max-delay', 'proxy', 'proxies',
+    'human-timeout', 'account-timeout', 'min-delay', 'max-delay', 'proxy', 'proxies', 'channel',
   ]);
   const bools = new Set(['screenshots', 'dry-run', 'headless', 'warmup', 'resume', 'retry-failed', 'help', 'h']);
   for (let i = 0; i < argv.length; i++) {
@@ -102,6 +104,7 @@ export function parseArgs(argv) {
         case 'max-delay': opts.maxDelay = Number(val); break;
         case 'proxy': opts.proxy = val; break;
         case 'proxies': opts.proxies = val; break;
+        case 'channel': opts.channel = val; break;
       }
     } else {
       throw new Error(`未知参数: ${arg}`);
@@ -114,6 +117,9 @@ export function parseArgs(argv) {
   }
   for (const k of ['humanTimeout', 'accountTimeout']) {
     if (!Number.isFinite(opts[k]) || opts[k] <= 0) throw new Error(`--${k === 'humanTimeout' ? 'human-timeout' : 'account-timeout'} 必须是正数`);
+  }
+  if (!['auto', 'chrome', 'chromium'].includes(opts.channel)) {
+    throw new Error('--channel 只能是 auto、chrome 或 chromium');
   }
   if (!Number.isFinite(opts.minDelay) || opts.minDelay < 0) throw new Error('--min-delay 不能为负');
   if (!Number.isFinite(opts.maxDelay) || opts.maxDelay < opts.minDelay) throw new Error('--max-delay 不能小于 --min-delay');
@@ -202,6 +208,7 @@ export async function processAccount(row, ctx) {
       serverUrl: opts.server,
       profileDir,
       headless: opts.headless,
+      channel: opts.channel,
       humanTimeoutMs: opts.humanTimeout * 1000,
       accountTimeoutMs: opts.accountTimeout * 1000,
       screenshots: opts.screenshots,

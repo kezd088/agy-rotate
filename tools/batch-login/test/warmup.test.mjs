@@ -66,6 +66,7 @@ test('--warmup 首登养号：真实 Chromium 普通登录 Google 页面，落�
       password: PASSWORD,
       profileDir,
       headless: true,
+      channel: 'chromium',
       humanTimeoutMs: 5000,
       accountTimeoutMs: 20000,
     });
