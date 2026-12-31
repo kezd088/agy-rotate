@@ -67,7 +67,7 @@ const PERIODS = [
   { id: "total", name: "累计" },
 ] as const
 
-const YIELDS = ["models", "today", "total"]
+const YIELDS = ["models", "today", "total", "group"]
 const GROUPED = "agy-rotate.keys.grouped"
 const NONE: KeyUsage[] = []
 const idOf = (k: Row) => k.keyId
@@ -122,7 +122,13 @@ const columnsOf = (
     size: 200,
     sort: labelOf,
     mark: (k) =>
-      k.kind === "group" ? <FolderIcon /> : k.kind === "loose" ? <Dot tone="neutral" /> : <KeyIcon />,
+      k.kind === "group" ? (
+        <FolderIcon className="size-4" />
+      ) : k.kind === "loose" ? (
+        <Dot tone="neutral" />
+      ) : (
+        <KeyIcon className="size-4 text-muted-foreground" />
+      ),
     cell: (k) => (
       <span data-user-content>
         <Clip className={k.active ? "text-foreground" : "text-muted-foreground"}>{labelOf(k)}</Clip>
@@ -188,7 +194,17 @@ const columnsOf = (
           bone: <Bone.Usage />,
         } satisfies Column<Row>,
       ]
-    : []),
+    : [
+        {
+          id: "group",
+          name: "分组",
+          icon: FolderIcon,
+          size: 160,
+          sort: (k) => k.group || undefined,
+          cell: (k) => (k.group ? <Clip>{k.group}</Clip> : <None />),
+          bone: <Bone.Text className="w-20" />,
+        } satisfies Column<Row>,
+      ]),
   {
     id: "errors",
     name: "7d 错误",

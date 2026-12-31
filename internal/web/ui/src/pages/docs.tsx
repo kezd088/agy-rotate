@@ -22,7 +22,10 @@ const CURL = `curl ${API_BASE}/chat/completions \\
 const PYTHON = `import os
 from openai import OpenAI
 
-client = OpenAI(base_url="${API_BASE}", api_key=os.environ["AGY_KEY"])
+client = OpenAI(
+    base_url="${API_BASE}",
+    api_key=os.environ["AGY_KEY"],
+)
 
 stream = client.chat.completions.create(
     model="${MODEL}",

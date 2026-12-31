@@ -1696,7 +1696,8 @@ export function DataTable<Row extends object>({
   ) : (
     !lost && (
       <span>
-        共 <Num>{found.length}</Num> {unit}
+        {/* 上级自己没有详情的树表只数最底层（agy-rotate 本地改的，KIT 原件连上级一起数） */}
+        共 <Num>{tree?.folds ? bottom.length : found.length}</Num> {unit}
       </span>
     )
   )
