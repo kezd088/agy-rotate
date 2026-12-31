@@ -188,8 +188,8 @@ function renderKeys() {
           el('span', { class: 'mono' }, m.model || '（未知模型）'), ` · ${fmtTokens(m.totalTokens)}`)))
       : el('td', { class: 'muted' }, '—');
     return el('tr', null,
-      el('td', { class: 'primary-cell' }, el('strong', { class: 'mono' }, k.key), k.active ? '' : el('span', { class: 'badge neutral' }, '已停用'),
-        el('span', { class: 'muted mono small' }, k.keyId)),
+      el('td', { class: 'primary-cell' }, el('strong', k.name ? null : { class: 'mono' }, k.name || k.key), k.active ? '' : el('span', { class: 'badge neutral' }, '已停用'),
+        el('span', { class: 'muted mono small' }, k.name ? k.key : k.keyId)),
       keyNumCell(k.today, false), keyNumCell(k.today, true),
       keyNumCell(k.week, false), keyNumCell(k.week, true),
       keyNumCell(k.total, false), keyNumCell(k.total, true),

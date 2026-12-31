@@ -17,6 +17,18 @@ func KeyID(key string) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
+// splitNamedKey 拆开 AGY_ROTATE_API_KEYS 的一项：名称=key，或没有名称的 key。
+// Key 末尾的 = 是 base64 补位，不当分隔符。
+func splitNamedKey(item string) (name, key string) {
+	item = strings.TrimSpace(item)
+	name, key, ok := strings.Cut(item, "=")
+	name, key = strings.TrimSpace(name), strings.TrimSpace(key)
+	if !ok || name == "" || strings.Trim(key, "=") == "" {
+		return "", item
+	}
+	return name, key
+}
+
 // MaskKey 把 Key 打码后再给看板展示，只露前 4 位和后 4 位。
 func MaskKey(key string) string {
 	key = strings.TrimSpace(key)
@@ -37,8 +49,8 @@ func KeyUsageViews(keys []string, rows []model.KeyUsage, now time.Time) []model.
 
 	views := make([]model.KeyUsageView, 0, len(keys))
 	index := map[string]int{}
-	for _, raw := range keys {
-		key := strings.TrimSpace(raw)
+	for _, item := range keys {
+		name, key := splitNamedKey(item)
 		if key == "" {
 			continue
 		}
@@ -47,7 +59,7 @@ func KeyUsageViews(keys []string, rows []model.KeyUsage, now time.Time) []model.
 			continue
 		}
 		index[id] = len(views)
-		views = append(views, model.KeyUsageView{Key: MaskKey(key), KeyID: id, Active: true})
+		views = append(views, model.KeyUsageView{Name: name, Key: MaskKey(key), KeyID: id, Active: true})
 	}
 
 	add := func(c *model.KeyUsageCounts, r model.KeyUsage) {

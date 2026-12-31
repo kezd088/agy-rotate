@@ -30,6 +30,7 @@ type upstreamWriter struct {
 	done    bool
 	usage   *openAIUsage
 	finishR string
+	cutOff  bool // 流式响应没等到上游的 finishReason 就结束了
 }
 
 func newUpstreamWriter(w http.ResponseWriter, model string, stream bool) *upstreamWriter {
@@ -215,6 +216,7 @@ func (w *upstreamWriter) finish() {
 		}
 		if !w.done {
 			w.done = true
+			w.cutOff = true
 			if err := w.emitChunk(map[string]any{}, "stop", w.usage); err != nil {
 				return
 			}

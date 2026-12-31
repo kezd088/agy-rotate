@@ -14,6 +14,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -45,7 +46,7 @@ type KeyUsageStore interface {
 // Config 是 OpenAI 兼容接口的配置。
 type Config struct {
 	Forwarder *proxy.Forwarder
-	Keys      []string      // AGY_ROTATE_API_KEYS；为空时 /v1/* 返回 503
+	Keys      []string      // AGY_ROTATE_API_KEYS，每项是 key 或 名称=key；为空时 /v1/* 返回 503
 	Models    []string      // AGY_ROTATE_MODELS；为空时用 DefaultModels
 	Usage     KeyUsageStore // 按 Key 用量统计；为空时不记
 	Log       *slog.Logger
@@ -67,6 +68,13 @@ func New(cfg Config) http.Handler {
 	if len(models) == 0 {
 		models = append([]string(nil), DefaultModels...)
 	}
+	keys := make([]string, 0, len(cfg.Keys))
+	for _, item := range cfg.Keys {
+		if _, key := splitNamedKey(item); key != "" {
+			keys = append(keys, key)
+		}
+	}
+	cfg.Keys = keys
 	return &handler{cfg: cfg, log: log, models: models}
 }
 
@@ -100,7 +108,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// matchKey 用常量时间比较 Bearer key 并返回到底的配置 Key；遍历全部 key，不因为前缀命中提前返回。
+// matchKey 用常量时间比较 Bearer key 并返回命中的 Key；遍历全部 key，不因为前缀命中提前返回。
 func (h *handler) matchKey(r *http.Request) (string, bool) {
 	auth := strings.TrimSpace(r.Header.Get("Authorization"))
 	scheme, token, ok := strings.Cut(auth, " ")
@@ -114,10 +122,6 @@ func (h *handler) matchKey(r *http.Request) (string, bool) {
 	matched := 0
 	hit := ""
 	for _, key := range h.cfg.Keys {
-		key = strings.TrimSpace(key)
-		if key == "" {
-			continue
-		}
 		eq := subtle.ConstantTimeCompare([]byte(token), []byte(key))
 		if eq == 1 {
 			hit = key
@@ -183,10 +187,11 @@ func (h *handler) chatCompletions(w http.ResponseWriter, r *http.Request, key st
 	var (
 		reqModel string
 		usage    openAIUsage
+		cutOff   bool
 	)
 	record := h.cfg.Usage != nil
 	if record {
-		defer func() { h.recordUsage(key, reqModel, sw.statusCode(), usage) }()
+		defer func() { h.recordUsage(key, reqModel, cutOff || sw.statusCode() >= 400, usage) }()
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxChatBody+1))
 	if err != nil {
@@ -224,13 +229,18 @@ func (h *handler) chatCompletions(w http.ResponseWriter, r *http.Request, key st
 	uw := newUpstreamWriter(sw, req.Model, req.Stream)
 	h.cfg.Forwarder.Forward(uw, upReq, path)
 	uw.finish()
+	cutOff = uw.cutOff
 	if uw.usage != nil {
 		usage = *uw.usage
 	}
 }
 
 // recordUsage 把一次 /v1/chat/completions 请求记到按 Key 的用量表；写库失败不拖慢请求。
-func (h *handler) recordUsage(key, reqModel string, status int, usage openAIUsage) {
+func (h *handler) recordUsage(key, reqModel string, failed bool, usage openAIUsage) {
+	// 模型名由调用方填写；清单外又失败的归为未知，免得随手写的名字各占一行。
+	if failed && !slices.Contains(h.models, reqModel) {
+		reqModel = ""
+	}
 	now := time.Now()
 	u := model.KeyUsage{
 		KeyID:            KeyID(key),
@@ -242,7 +252,7 @@ func (h *handler) recordUsage(key, reqModel string, status int, usage openAIUsag
 		TotalTokens:      usage.TotalTokens,
 		LastUsedAt:       now,
 	}
-	if status >= 400 || status == 0 {
+	if failed {
 		u.Errors = 1
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

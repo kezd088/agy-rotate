@@ -110,7 +110,7 @@ func TestKeyUsageRecordedOnErrors(t *testing.T) {
 	h, us := testHandlerWithUsage(t, up.URL, []string{"k"})
 
 	// 上游 429：记错误，模型名照请求体。
-	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"m-429","messages":[{"role":"user","content":"hi"}]}`))
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"gemini-helium-high","messages":[{"role":"user","content":"hi"}]}`))
 	req.Header.Set("Authorization", "Bearer k")
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
@@ -139,7 +139,7 @@ func TestKeyUsageRecordedOnErrors(t *testing.T) {
 	if len(rows) != 2 {
 		t.Fatalf("应记 2 条，got %d: %+v", len(rows), rows)
 	}
-	if rows[0].Model != "m-429" || rows[0].Requests != 1 || rows[0].Errors != 1 || rows[0].TotalTokens != 0 {
+	if rows[0].Model != "gemini-helium-high" || rows[0].Requests != 1 || rows[0].Errors != 1 || rows[0].TotalTokens != 0 {
 		t.Fatalf("上游错误记录不符: %+v", rows[0])
 	}
 	if rows[1].Model != "" || rows[1].Requests != 1 || rows[1].Errors != 1 {
@@ -224,5 +224,76 @@ func TestMaskKeyAndKeyID(t *testing.T) {
 	}
 	if KeyID(" abc ") != KeyID("abc") {
 		t.Fatalf("KeyID 应忽略首尾空白")
+	}
+}
+
+func postChat(h http.Handler, key, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+key)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	return w
+}
+
+// 清单外的模型名由调用方随意填写：失败时不能各占一行，上游认的才保留名字。
+func TestKeyUsageUnlistedModelName(t *testing.T) {
+	status := http.StatusNotFound
+	up, _ := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		io.WriteString(w, `{"response":{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}}`)
+	})
+	h, us := testHandlerWithUsage(t, up.URL, []string{"k"})
+	body := `{"model":"made-up","messages":[{"role":"user","content":"hi"}]}`
+	postChat(h, "k", body)
+	status = http.StatusOK
+	postChat(h, "k", body)
+	rows := us.all()
+	if len(rows) != 2 || rows[0].Model != "" || rows[0].Errors != 1 || rows[1].Model != "made-up" || rows[1].Errors != 0 {
+		t.Fatalf("清单外模型记录不符: %+v", rows)
+	}
+}
+
+// 上游断流时下游已经收到 200，用量里仍要算错误。
+func TestKeyUsageTruncatedStreamIsError(t *testing.T) {
+	up, _ := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"半句\"}]}}]}\n\n")
+	})
+	h, us := testHandlerWithUsage(t, up.URL, []string{"k"})
+	postChat(h, "k", `{"model":"gemini-helium-high","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+	rows := us.all()
+	if len(rows) != 1 || rows[0].Errors != 1 {
+		t.Fatalf("断流应记错误: %+v", rows)
+	}
+}
+
+func TestNamedKeys(t *testing.T) {
+	for _, c := range []struct{ item, name, key string }{
+		{"plain", "", "plain"},
+		{" SPEED 正式站 = k-one ", "SPEED 正式站", "k-one"},
+		{"YWJj==", "", "YWJj=="},
+		{"n=YWJj==", "n", "YWJj=="},
+		{"=k", "", "=k"},
+	} {
+		if name, key := splitNamedKey(c.item); name != c.name || key != c.key {
+			t.Errorf("splitNamedKey(%q)=%q,%q", c.item, name, key)
+		}
+	}
+	up, _ := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"response":{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}}`)
+	})
+	keys := []string{"speed=k-one", "k-two"}
+	h, us := testHandlerWithUsage(t, up.URL, keys)
+	body := `{"model":"gemini-helium-high","messages":[{"role":"user","content":"hi"}]}`
+	for key, want := range map[string]int{"k-one": 200, "k-two": 200, "speed=k-one": 401, "speed": 401} {
+		if got := postChat(h, key, body).Code; got != want {
+			t.Errorf("key %q 状态 %d，应为 %d", key, got, want)
+		}
+	}
+	// 加名称不改变 Key 的标识，历史用量接得上。
+	views := KeyUsageViews(keys, us.all(), time.Now())
+	if len(views) != 2 || views[0].Name != "speed" || views[0].Total.Requests != 1 || views[1].Name != "" || views[1].Total.Requests != 1 {
+		t.Fatalf("视图不符: %+v", views)
 	}
 }

@@ -180,7 +180,8 @@ type KeyModelUsage struct {
 
 // KeyUsageView 是看板展示的一个调用方 Key 的用量视图。
 type KeyUsageView struct {
-	Key        string          `json:"key"` // 打码后的 Key
+	Name       string          `json:"name,omitempty"` // 配置里写的名称；没写时为空
+	Key        string          `json:"key"`            // 打码后的 Key
 	KeyID      string          `json:"keyId"`
 	Active     bool            `json:"active"` // 是否还在 AGY_ROTATE_API_KEYS 里
 	Today      KeyUsageCounts  `json:"today"`
