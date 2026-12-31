@@ -17,14 +17,19 @@ import (
 const (
 	loginTTL     = 15 * time.Minute // 一次“添加账号”从生成链接到看完结果的有效期
 	loginTimeout = 2 * time.Minute  // 回调里换令牌 + AddAccount 的总超时
+
+	// codePageURI 是 agy 官方的授权码页面。Google 只认 OAuth client 登记过的回调地址，
+	// 看板部署在自己的域名上时用它：页面显示授权码，由人贴回看板。
+	codePageURI = "https://antigravity.google/oauth-callback"
 )
 
 // loginSession 是一次“添加账号”的授权会话，按 state 保存在内存里。
 type loginSession struct {
 	verifier string
+	redirect string // 换令牌时必须和授权链接里的一致
 	note     string
 	expires  time.Time
-	used     bool // 回调已经来过，同一个 state 不能再用
+	used     bool // 正在处理或已经处理过，同一个 state 不能再用
 	status   loginStatus
 }
 
@@ -58,12 +63,89 @@ func (s *server) startLogin(w http.ResponseWriter, r *http.Request) {
 	s.pruneLoginsLocked()
 	s.logins[state] = &loginSession{
 		verifier: verifier,
+		redirect: s.redirectURI,
 		note:     strings.TrimSpace(body.Note),
 		expires:  s.now().Add(loginTTL),
 	}
 	s.loginMu.Unlock()
 	authURL := s.cfg.OAuth.AuthCodeURL(state, verifier, s.redirectURI, strings.TrimSpace(body.Hint))
-	writeJSON(w, http.StatusOK, map[string]string{"url": authURL, "state": state})
+	writeJSON(w, http.StatusOK, map[string]any{"url": authURL, "state": state, "manual": s.redirectURI == codePageURI})
+}
+
+// submitLoginCode 接收人从授权码页面贴回来的授权码。失败后会话还能用，可以改了重贴。
+func (s *server) submitLoginCode(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Code string `json:"code"`
+	}
+	if !decodeJSON(w, r, maxBody, &body) {
+		return
+	}
+	state := r.PathValue("state")
+	code, codeState := parsePastedCode(body.Code)
+	if code == "" {
+		writeError(w, http.StatusBadRequest, "没有读到授权码，请把授权页面上显示的授权码整段贴进来")
+		return
+	}
+	if codeState != "" && codeState != state {
+		writeError(w, http.StatusBadRequest, "这个授权码属于另一条授权链接，请用这次打开的链接重新授权")
+		return
+	}
+	sess, claimed, ok := s.claimLogin(state)
+	if !ok || claimed.redirect != codePageURI {
+		if ok {
+			s.releaseLogin(sess)
+		}
+		writeError(w, http.StatusNotFound, "授权会话不存在、已过期或已经用过，请重新添加账号")
+		return
+	}
+	view, status, err := s.completeLogin(r, claimed, url.Values{"code": {code}})
+	if err != nil {
+		s.releaseLogin(sess)
+		s.log.Warn("web: 添加账号失败", "err", err)
+		writeError(w, status, model.PublicMessage(err))
+		return
+	}
+	s.log.Info("web: 已添加账号", "email", view.Email)
+	st := loginStatus{Done: true, Account: &view}
+	s.finishLogin(state, sess, st)
+	writeJSON(w, http.StatusOK, st)
+}
+
+// parsePastedCode 接受授权码本身，或带 code 参数的整条回调网址；state 只有贴网址时才有。
+func parsePastedCode(text string) (code, state string) {
+	text = strings.TrimSpace(text)
+	if u, err := url.Parse(text); err == nil && u.Scheme != "" && u.Host != "" {
+		q := u.Query()
+		return strings.TrimSpace(q.Get("code")), q.Get("state")
+	}
+	return text, ""
+}
+
+// claimLogin 在锁内把会话标记为已用，并发提交只有一个能继续；返回会话和它的快照。
+func (s *server) claimLogin(state string) (*loginSession, loginSession, bool) {
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	s.pruneLoginsLocked()
+	sess := s.logins[state]
+	if sess == nil || sess.used {
+		return nil, loginSession{}, false
+	}
+	sess.used = true
+	return sess, *sess, true
+}
+
+func (s *server) releaseLogin(sess *loginSession) {
+	s.loginMu.Lock()
+	sess.used = false
+	s.loginMu.Unlock()
+}
+
+func (s *server) finishLogin(state string, sess *loginSession, st loginStatus) {
+	s.loginMu.Lock()
+	sess.status = st
+	sess.expires = s.now().Add(loginTTL) // 结果再保留一个周期，供看板轮询
+	s.logins[state] = sess               // 换令牌期间会话可能刚好过期被清理
+	s.loginMu.Unlock()
 }
 
 func (s *server) loginStatus(w http.ResponseWriter, r *http.Request) {
@@ -86,17 +168,7 @@ func (s *server) oauthCallback(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	state := q.Get("state")
 
-	// 先在锁内把会话标记为已用，并发的重复回调只有一个能继续。
-	s.loginMu.Lock()
-	s.pruneLoginsLocked()
-	sess := s.logins[state]
-	ok := sess != nil && !sess.used
-	var claimed loginSession
-	if ok {
-		sess.used = true
-		claimed = *sess
-	}
-	s.loginMu.Unlock()
+	sess, claimed, ok := s.claimLogin(state)
 	if !ok {
 		s.resultPage(w, http.StatusBadRequest, "授权链接无效、已过期或已经用过，请回到看板重新添加账号。", nil)
 		return
@@ -111,11 +183,7 @@ func (s *server) oauthCallback(w http.ResponseWriter, r *http.Request) {
 		st.Account = &view
 		s.log.Info("web: 已添加账号", "email", view.Email)
 	}
-	s.loginMu.Lock()
-	sess.status = st
-	sess.expires = s.now().Add(loginTTL) // 结果再保留一个周期，供看板轮询
-	s.logins[state] = sess               // 换令牌期间会话可能刚好过期被清理
-	s.loginMu.Unlock()
+	s.finishLogin(state, sess, st)
 	s.resultPage(w, status, st.Error, st.Account)
 }
 
@@ -134,7 +202,7 @@ func (s *server) completeLogin(r *http.Request, sess loginSession, q url.Values)
 	// 授权码只能用一次：浏览器关掉回调页也要把流程走完。
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), loginTimeout)
 	defer cancel()
-	tok, err := s.cfg.OAuth.Exchange(ctx, code, sess.verifier, s.redirectURI)
+	tok, err := s.cfg.OAuth.Exchange(ctx, code, sess.verifier, sess.redirect)
 	if err != nil {
 		return model.AccountView{}, http.StatusBadGateway, fmt.Errorf("换取令牌失败：%w", err)
 	}
