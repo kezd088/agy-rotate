@@ -255,7 +255,7 @@ html {
 [data-slot="table-view"] [data-slot="table-cell"], [data-slot="table-view"] [data-slot="table-totals"] td, [data-slot="table-view"] [data-check] {
   position: relative;
 }
-[data-slot="table-view"] [data-slot="table-body"] [data-slot="table-cell"]:not(:last-child)::after, [data-slot="table-view"] [data-slot="table"][data-rest] [data-slot="table-body"] [data-slot="table-cell"]::after, [data-slot="table-view"] [data-slot="table-totals"] td:not(:last-child)::after, [data-slot="table-view"] [data-slot="table-totals"] [data-last]::after, [data-slot="table-view"] [data-slot="table-head"][data-check]::before {
+[data-slot="table-view"] [data-slot="table-body"] [data-slot="table-cell"]:not(:last-child)::after, [data-slot="table-view"] [data-slot="table"][data-rest] [data-slot="table-body"] [data-slot="table-cell"]::after, [data-slot="table-view"] [data-slot="table-totals"] td:not(:last-child, [data-lead])::after, [data-slot="table-view"] [data-slot="table"][data-rest] [data-slot="table-totals"] td:last-child::after, [data-slot="table-view"] [data-slot="table-totals"] [data-last]::after, [data-slot="table-view"] [data-slot="table-head"][data-check]::before {
   content: "";
   position: absolute;
   inset: 0 0 0 auto;
@@ -266,17 +266,16 @@ html {
   content: "";
   position: absolute;
   inset: 0 0 0 auto;
-  width: 0.5px;
-  background-color: var(--border);
-  transition-property: background-color;
+  border-right: 0.5px solid var(--border);
+  transition-property: border-color;
   transition-duration: 150ms;
   transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
 }
 [data-slot="table-head"] [data-slot="resize-handle"][data-last]::after {
-  background-color: transparent;
+  border-color: transparent;
 }
 [data-slot="table-head"] [data-slot="resize-handle"]:is(:hover, [data-resizing])::after {
-  background-color: var(--primary);
+  border-color: var(--primary);
 }
 [data-slot="drop-mark"] {
   position: absolute;
@@ -410,6 +409,9 @@ html {
   min-width: 0;
   padding: 0 12px;
   white-space: nowrap;
+}
+[data-slot="table-view"] [data-slot="table-totals"] td[data-lead] {
+  z-index: 2;
 }
 [data-slot="table-totals"] td > div {
   display: flex;
@@ -761,34 +763,19 @@ svg.lucide {
 [data-slot="field"][data-invalid="true"] {
   color: inherit;
 }
-@property --breath {
-  syntax: "<number>";
-  inherits: false;
-  initial-value: 0;
-}
-@property --lit {
-  syntax: "<number>";
-  inherits: false;
-  initial-value: 0;
-}
 [data-slot="input"], [data-slot="textarea"], [data-slot="input-group"], [data-slot="select-trigger"], [data-pick] {
   outline: 1px solid var(--ring);
   outline-offset: -1px;
   outline-color: transparent;
-  transition: color 200ms cubic-bezier(0.16, 1, 0.3, 1), background-color 200ms cubic-bezier(0.16, 1, 0.3, 1), border-color 260ms cubic-bezier(0.4, 0, 0.6, 1), outline-color 260ms cubic-bezier(0.4, 0, 0.6, 1), --lit 260ms cubic-bezier(0.4, 0, 0.6, 1);
-  animation: focus-breath 2000ms cubic-bezier(0.4, 0, 0.2, 1) 260ms infinite paused;
+  transition: color 200ms cubic-bezier(0.16, 1, 0.3, 1), background-color 200ms cubic-bezier(0.16, 1, 0.3, 1), border-color 260ms cubic-bezier(0.4, 0, 0.6, 1), outline-color 260ms cubic-bezier(0.4, 0, 0.6, 1);
 }
 :is([data-slot="input"], [data-slot="textarea"], [data-slot="input-group"], [data-slot="select-trigger"], [data-pick]):not([data-slot=""]) {
-  box-shadow: 0 0 2.5px 1px color-mix(in oklab, var(--ring) calc(60% * var(--breath) * var(--lit)), transparent);
+  box-shadow: none;
 }
 *:focus-visible {
   --tw-ring-shadow: 0 0 #0000;
   outline: 1px solid var(--ring);
   outline-offset: -1px;
-}
-:is([data-slot="input"], [data-slot="textarea"], [data-slot="select-trigger"], [data-pick]):focus-visible, [data-slot="input-group"]:has([data-slot="input-group-control"]:focus-visible) {
-  --lit: 1;
-  animation-play-state: running;
 }
 @property --sweep {
   syntax: "<length-percentage>";
@@ -814,11 +801,6 @@ svg.lucide {
 }
 :root[data-theming] *, :root[data-theming] ::before, :root[data-theming] ::after {
   transition: none !important;
-}
-@keyframes focus-breath {
-  50% {
-    --breath: 1;
-  }
 }
 :is([data-slot$="-content"], [data-slot$="-popup"]):focus-visible {
   outline-color: transparent;
@@ -1069,7 +1051,7 @@ svg.lucide {
   flex-shrink: 0;
 }
 [data-search][data-searching] {
-  transition: color 200ms cubic-bezier(0.16, 1, 0.3, 1), background-color 200ms cubic-bezier(0.16, 1, 0.3, 1), border-color 260ms cubic-bezier(0.4, 0, 0.6, 1), outline-color 260ms cubic-bezier(0.4, 0, 0.6, 1), --lit 260ms cubic-bezier(0.4, 0, 0.6, 1), width 200ms cubic-bezier(0.16, 1, 0.3, 1), min-width 200ms cubic-bezier(0.16, 1, 0.3, 1);
+  transition: color 200ms cubic-bezier(0.16, 1, 0.3, 1), background-color 200ms cubic-bezier(0.16, 1, 0.3, 1), border-color 260ms cubic-bezier(0.4, 0, 0.6, 1), outline-color 260ms cubic-bezier(0.4, 0, 0.6, 1), width 200ms cubic-bezier(0.16, 1, 0.3, 1), min-width 200ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 [data-search="folded"] > [data-slot="input-group-addon"] {
   color: var(--secondary-foreground);

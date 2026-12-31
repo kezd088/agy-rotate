@@ -1703,6 +1703,8 @@ export function DataTable<Row extends object>({
   )
 
   /** 合计和表是同一套列：列藏、调宽、换位、横着滚，数都跟着走 */
+  /** 行首下面没有要写的：共几条写在行首那一格，往右伸到名称列下面。格子一个不少，列收放、钉住时才跟得上。名称列被换走了，共几条跟着它走 */
+  const joined = leaves[0]?.id === PICK.id && leaves[1]?.id === first.id
   const sums = footed && (
     <tfoot data-slot="table-totals" role="rowgroup">
       <tr role="row">
@@ -1710,7 +1712,8 @@ export function DataTable<Row extends object>({
           const mine = own.get(id)
           const total = totals?.find((t) => t.id === id)
           let cell: ReactNode = null
-          if (id === first.id) cell = rowCount
+          if (id === (joined ? PICK.id : first.id)) cell = rowCount
+          else if (id === first.id) cell = null
           else if (total)
             // 筛到一行不剩，没有可算的
             cell = !loading && !lost && !found.length ? (
@@ -1752,7 +1755,7 @@ export function DataTable<Row extends object>({
           else if (totals && byId.has(id) && !lost)
             cell = <None />
           return (
-            <td key={id} role="cell" data-cell={id} {...pinAt(scrolls, at)}>
+            <td key={id} role="cell" data-cell={id} data-lead={id === PICK.id || undefined} {...pinAt(scrolls, at)}>
               {cell}
             </td>
           )
