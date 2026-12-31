@@ -7,7 +7,6 @@ import {
   ClockIcon,
   HistoryIcon,
   LayersIcon,
-  MailIcon,
 } from "@/components/kit/icons"
 import { inOrder, type Sorting } from "@/components/kit/sort-key"
 import { DataTable, NONE_PICKED, type Column, type Picked } from "@/components/kit/table"
@@ -29,10 +28,13 @@ const KINDS: Record<string, { name: string; tone: Tone }> = {
 export const kindOf = (id: string) =>
   KINDS[id] ?? { name: id || "事件", tone: "neutral" as const }
 
-const YIELDS = ["group", "email"]
+const YIELDS = ["group"]
 const NONE: PoolEvent[] = []
 const idOf = (e: PoolEvent) => String(e.id)
-const labelOf = (e: PoolEvent) => e.detail || kindOf(e.kind).name
+/** 后端的句子里多半已经写了邮箱；没写的补在最前面，不另外再占一列 */
+export const contentOf = (e: PoolEvent) =>
+  e.email && !e.detail.includes(e.email) ? `${e.email} ${e.detail}`.trim() : e.detail
+const labelOf = (e: PoolEvent) => contentOf(e) || kindOf(e.kind).name
 
 const columnsOf = (now: number): Column<PoolEvent>[] => [
   {
@@ -42,7 +44,7 @@ const columnsOf = (now: number): Column<PoolEvent>[] => [
     size: 480,
     cell: (e) => (
       <span data-user-content data-content className="block min-w-0">
-        <Clip className="text-foreground">{e.detail || "—"}</Clip>
+        <Clip className="text-foreground">{contentOf(e) || "—"}</Clip>
       </span>
     ),
     bone: <Bone.Text className="w-64" />,
@@ -64,22 +66,6 @@ const columnsOf = (now: number): Column<PoolEvent>[] => [
     sort: (e) => e.group,
     cell: (e) => (e.group ? <Tag tone={groupTone(e.group)}>{groupName(e.group)}</Tag> : <None />),
     bone: <Bone.Tag />,
-  },
-  {
-    id: "email",
-    name: "账号",
-    icon: MailIcon,
-    size: 240,
-    sort: (e) => e.email,
-    cell: (e) =>
-      e.email ? (
-        <span data-user-content className="block min-w-0">
-          <Clip>{e.email}</Clip>
-        </span>
-      ) : (
-        <None />
-      ),
-    bone: <Bone.Text className="w-36" />,
   },
   {
     id: "time",
@@ -110,7 +96,7 @@ export const EventsPage = memo(function EventsPage() {
       (e) =>
         (!kinds.length || kinds.includes(e.kind)) &&
         (!words ||
-          `${e.detail} ${e.email ?? ""} ${e.group ?? ""} ${e.group ? groupName(e.group) : ""}`
+          `${contentOf(e)} ${e.group ?? ""} ${e.group ? groupName(e.group) : ""}`
             .toLowerCase()
             .includes(words))
     )
@@ -170,7 +156,7 @@ export const EventsPage = memo(function EventsPage() {
               copyAndTell(
                 chosen
                   .map((e) =>
-                    [fullTime(Date.parse(e.time)), kindOf(e.kind).name, e.email, e.detail]
+                    [fullTime(Date.parse(e.time)), kindOf(e.kind).name, contentOf(e)]
                       .filter(Boolean)
                       .join("\t")
                   )
@@ -190,7 +176,7 @@ export const EventsPage = memo(function EventsPage() {
         table={table}
         actionId="event-drawer"
         keys={(e) => [
-          { id: "copy", icon: CopyIcon, name: "复制内容", onClick: () => copyAndTell(e.detail) },
+          { id: "copy", icon: CopyIcon, name: "复制内容", onClick: () => copyAndTell(contentOf(e)) },
         ]}
       >
         {(e) => (
@@ -198,14 +184,13 @@ export const EventsPage = memo(function EventsPage() {
             <DrawerHead mark={null} name={kindOf(e.kind).name} sub={fullTime(Date.parse(e.time))} />
             <Section name="内容">
               <p data-content className="break-words">
-                {e.detail || "—"}
+                {contentOf(e) || "—"}
               </p>
             </Section>
             <Section>
               <Line name="组">
                 {e.group ? <Tag tone={groupTone(e.group)}>{groupName(e.group)}</Tag> : <None />}
               </Line>
-              <Line name="账号">{e.email ? <Clip>{e.email}</Clip> : <None />}</Line>
             </Section>
           </div>
         )}

@@ -7,10 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path"
 	"reflect"
 	"regexp"
 	"strings"
@@ -516,22 +519,51 @@ func TestIndexAndStatic(t *testing.T) {
 		t.Fatalf("缺少安全响应头：%v", h)
 	}
 	body := rec.Body.String()
-	for _, want := range []string{"agy acp --cloud_code_endpoint http://127.0.0.1:18121", "agy-rotate ca trust", `href="/ca.pem"`, "/static/app.js", "/static/style.css"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("首页缺少 %q", want)
-		}
+	if !strings.Contains(body, `data-proxy-addr="127.0.0.1:18121"`) {
+		t.Error("首页没有带上本机代理地址")
 	}
-	if strings.Contains(body, "<script>") || strings.Contains(body, "style=") {
+	if strings.Contains(body, "<script>") || strings.Contains(body, "<style") || strings.Contains(body, "style=") {
 		t.Error("首页有内联脚本或样式，会被 CSP 拦截")
 	}
 
-	for path, ct := range map[string]string{"/static/app.js": "javascript", "/static/style.css": "text/css"} {
-		rec := e.do("GET", path, "", false)
-		if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), ct) {
-			t.Errorf("%s：%d %q", path, rec.Code, rec.Header().Get("Content-Type"))
+	// 三个页面引用的文件都要嵌进程序、类型正确；带哈希的长期缓存，其余每次都问一遍。
+	types := map[string]string{".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2"}
+	refs := map[string]bool{}
+	for _, page := range []string{"index.html", "login.html", "result.html"} {
+		b, err := staticFS.ReadFile("static/" + page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := regexp.MustCompile(`(?:src|href)="(/static/[^"]+)"`).FindAllStringSubmatch(string(b), -1)
+		if len(found) == 0 {
+			t.Errorf("%s 没有引用任何静态文件", page)
+		}
+		for _, m := range found {
+			refs[m[1]] = true
 		}
 	}
-	for _, path := range []string{"/static/index.html", "/static/result.html", "/static/missing.js", "/nope", "/api/nope"} {
+	assets, err := staticFS.ReadDir("static/assets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range assets {
+		refs["/static/assets/"+f.Name()] = true
+	}
+	for ref := range refs {
+		rec := e.do("GET", ref, "", false)
+		want := types[path.Ext(ref)]
+		if rec.Code != http.StatusOK || want == "" || !strings.HasPrefix(rec.Header().Get("Content-Type"), want) {
+			t.Errorf("%s：%d %q", ref, rec.Code, rec.Header().Get("Content-Type"))
+		}
+		cache := "no-cache"
+		if strings.HasPrefix(ref, "/static/assets/") {
+			cache = "public, max-age=31536000, immutable"
+		}
+		if got := rec.Header().Get("Cache-Control"); got != cache {
+			t.Errorf("%s：Cache-Control = %q，期望 %q", ref, got, cache)
+		}
+	}
+	for _, path := range []string{"/static/index.html", "/static/result.html", "/static/login.html", "/static/missing.js", "/static/assets/missing.js", "/static/assets/", "/static/assets", "/nope", "/api/nope"} {
 		if rec := e.do("GET", path, "", false); rec.Code != http.StatusNotFound {
 			t.Errorf("%s：状态码 %d，期望 404", path, rec.Code)
 		}
@@ -553,121 +585,104 @@ func TestCAPEM(t *testing.T) {
 	}
 }
 
-// TestStaticJSSendsCSRFHeader 检查前端只通过 api() 发请求，且 api() 总是带 X-Agy-Rotate: 1；
-// 同时确认没有用 innerHTML 之类的方式拼接 HTML。
-func TestStaticJSSendsCSRFHeader(t *testing.T) {
-	b, err := staticFS.ReadFile("static/app.js")
+// uiSource 读前端源码（ui/src），键是相对路径。界面由打包产物提供，产物压缩过，规矩在源码上查。
+func uiSource(t *testing.T) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	root := os.DirFS("ui/src")
+	err := fs.WalkDir(root, ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || (path.Ext(name) != ".ts" && path.Ext(name) != ".tsx") {
+			return err
+		}
+		b, err := fs.ReadFile(root, name)
+		files[name] = string(b)
+		return err
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	js := string(b)
-	if n := strings.Count(js, "fetch("); n != 1 {
-		t.Fatalf("app.js 里有 %d 处 fetch(，应当只在 api() 里调用一次", n)
-	}
-	start := strings.Index(js, "async function api(")
-	call := strings.Index(js, "fetch(")
-	end := strings.Index(js[call:], "});")
-	if start < 0 || call < start || end < 0 {
-		t.Fatal("找不到 api() 里的 fetch 调用")
-	}
-	if !strings.Contains(js[call:call+end], "'X-Agy-Rotate': '1'") {
-		t.Fatalf("fetch 调用没带 X-Agy-Rotate：%s", js[call:call+end])
-	}
-	for _, bad := range []string{"XMLHttpRequest", "sendBeacon", "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("} {
-		if strings.Contains(js, bad) {
-			t.Errorf("app.js 不应使用 %s", bad)
-		}
-	}
-	// 页面里不能有会被 CSP 拦截的内联事件处理器。
-	html, _ := staticFS.ReadFile("static/index.html")
-	if regexp.MustCompile(`\son[a-z]+=`).Match(html) {
-		t.Error("index.html 有内联事件处理器")
-	}
+	return files
 }
 
-// TestUnusableSectionMarkup 检查“不可用账号”折叠区：首页有默认隐藏的折叠区和切换按钮，
-// 前端把不可用账号渲染进去，并把展开状态记在 localStorage。
-func TestUnusableSectionMarkup(t *testing.T) {
-	e := newEnv(t, nil)
-	page := e.do("GET", "/", "", false).Body.String()
-	for _, want := range []string{
-		`<tbody id="unusable-head" class="group-head" hidden>`,
-		`id="unusable-toggle"`,
-		`aria-expanded="false" aria-controls="unusable"`,
-		`<tbody id="unusable" class="unusable" hidden></tbody>`,
-	} {
-		if !strings.Contains(page, want) {
-			t.Errorf("首页缺少 %q", want)
-		}
-	}
-	js, _ := staticFS.ReadFile("static/app.js")
-	for _, want := range []string{
-		"accounts.filter((a) => !isUsable(a))",
-		"$('unusable').replaceChildren(",
-		"$('unusable-head').hidden = unusable.length === 0",
-		"localStorage.getItem(UNUSABLE_OPEN_KEY)",
-		"localStorage.setItem(UNUSABLE_OPEN_KEY",
-		"$('unusable-toggle').addEventListener('click', toggleUnusable)",
-	} {
-		if !strings.Contains(string(js), want) {
-			t.Errorf("app.js 缺少 %q", want)
-		}
-	}
-	css, _ := staticFS.ReadFile("static/style.css")
-	if !strings.Contains(string(css), ".accounts tbody.group-head td::before { content: none; }") {
-		t.Error("窄屏卡片布局没有处理折叠区标题行")
-	}
-}
-
-// TestExpiredQuotaBarUsesBucketRemaining 检查分组摘要与进度条共用 bucketRemaining，
-// 避免已过重置时间的 0% 窗口在摘要显示 100%、在进度条里仍显示 0%。
-func TestExpiredQuotaBarUsesBucketRemaining(t *testing.T) {
-	js, err := staticFS.ReadFile("static/app.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	src := string(js)
-	for _, want := range []string{
-		"function bucketRemaining(bucket, timestamp = now())",
-		"if (!Number.isNaN(reset) && reset <= timestamp) return 1;",
-		"bucketRemaining(bucket, timestamp)",
-		"const value = bucketRemaining(bucket, timestamp);",
-	} {
-		if !strings.Contains(src, want) {
-			t.Errorf("app.js 缺少过期窗口进度条处理 %q", want)
+func wantSource(t *testing.T, files map[string]string, name string, wants ...string) {
+	t.Helper()
+	for _, want := range wants {
+		if !strings.Contains(files[name], want) {
+			t.Errorf("ui/src/%s 缺少 %q", name, want)
 		}
 	}
 }
 
-// TestQuotaBarWidthAllowedByCSP 检查进度条宽度经 CSSOM 设置：
+// TestUISendsCSRFHeader 检查前端只通过 api() 调接口，api() 总是带 X-Agy-Rotate，改状态时带 CSRF token；
+// 同时确认业务代码没有拼接 HTML。
+func TestUISendsCSRFHeader(t *testing.T) {
+	files := uiSource(t)
+	wantSource(t, files, "api.ts",
+		`const headers: Record<string, string> = { "X-Agy-Rotate": "1" }`,
+		`if (method !== "GET") headers["X-Agy-CSRF"] = csrfToken()`)
+	for name, src := range files {
+		// api.ts 是唯一的接口出口；fonts.ts 只取自带的字体文件。
+		want := 0
+		if name == "api.ts" || name == "fonts.ts" {
+			want = 1
+		}
+		if n := strings.Count(src, "fetch("); n != want {
+			t.Errorf("ui/src/%s 有 %d 处 fetch(，期望 %d", name, n, want)
+		}
+		for _, bad := range []string{"XMLHttpRequest", "sendBeacon", "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("} {
+			if strings.Contains(src, bad) {
+				t.Errorf("ui/src/%s 不应使用 %s", name, bad)
+			}
+		}
+		// chart.tsx 是 shadcn 原件，只拿它拼图表颜色。
+		if name != "components/ui/chart.tsx" && strings.Contains(src, "dangerouslySetInnerHTML") {
+			t.Errorf("ui/src/%s 不应使用 dangerouslySetInnerHTML", name)
+		}
+	}
+	for _, page := range []string{"index.html", "login.html", "result.html"} {
+		html, _ := staticFS.ReadFile("static/" + page)
+		if regexp.MustCompile(`\son[a-z]+=`).Match(html) {
+			t.Errorf("%s 有内联事件处理器", page)
+		}
+	}
+}
+
+// TestExpiredQuotaCountsAsFull 检查过了重置时间的额度按满的算，且条和数字用同一个值。
+func TestExpiredQuotaCountsAsFull(t *testing.T) {
+	files := uiSource(t)
+	wantSource(t, files, "pool.ts", "if (reset !== null && reset <= now) return 1")
+	wantSource(t, files, "quota.tsx", `"--value": Math.ceil(left * 100)`, "{pct(left)}")
+}
+
+// TestUIStyleAllowedByCSP 检查没有用字符串设置 style：
 // CSP 的 style-src 'self' 会拦截 setAttribute('style', ...)，进度条会一直满格。
-func TestQuotaBarWidthAllowedByCSP(t *testing.T) {
-	js, err := staticFS.ReadFile("static/app.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	src := string(js)
-	for _, want := range []string{
-		"node.style.setProperty(name, v)",
-		"class:'quota-fill',style:{width:",
-	} {
-		if !strings.Contains(src, want) {
-			t.Errorf("app.js 缺少 %q", want)
+func TestUIStyleAllowedByCSP(t *testing.T) {
+	for name, src := range uiSource(t) {
+		if regexp.MustCompile(`setAttribute\(\s*["']style["']`).MatchString(src) {
+			t.Errorf("ui/src/%s 用字符串设置 style，会被 CSP 拦截", name)
 		}
 	}
-	if strings.Contains(src, "style:`") || strings.Contains(src, "style:'") {
-		t.Error("app.js 不能用字符串设置 style，会被 CSP 拦截")
+}
+
+// TestEmailShownOnce 检查账号和事件的邮箱只出现一处：账号池没有单独的邮箱列，事件只在句子里没写邮箱时补上。
+func TestEmailShownOnce(t *testing.T) {
+	files := uiSource(t)
+	for _, name := range []string{"accounts/columns.tsx", "pages/events.tsx"} {
+		if strings.Contains(files[name], `id: "email"`) {
+			t.Errorf("ui/src/%s 又有了单独的邮箱列", name)
+		}
+	}
+	wantSource(t, files, "pages/events.tsx", "e.email && !e.detail.includes(e.email)")
+	if strings.Contains(files["pages/overview.tsx"], "event.email") {
+		t.Error("总览的最近事件又单独写了一遍邮箱")
 	}
 }
 
 func TestIndexAuthEnabledFlag(t *testing.T) {
 	local := newEnv(t, nil)
 	page := local.do("GET", "/", "", false).Body.String()
-	if !strings.Contains(page, `<body data-auth-enabled="false">`) {
+	if !strings.Contains(page, `<body data-auth-enabled="false"`) {
 		t.Errorf("本机模式首页缺少 data-auth-enabled=false")
-	}
-	if !strings.Contains(page, `id="btn-logout" class="button ghost" hidden`) {
-		t.Errorf("本机模式应隐藏退出登录按钮")
 	}
 
 	hash, err := auth.HashPassword("admin-password")
@@ -697,23 +712,14 @@ func TestIndexAuthEnabledFlag(t *testing.T) {
 		t.Fatalf("认证模式首页状态码 %d", rec.Code)
 	}
 	authedPage := rec.Body.String()
-	if !strings.Contains(authedPage, `<body data-auth-enabled="true">`) {
+	if !strings.Contains(authedPage, `<body data-auth-enabled="true"`) {
 		t.Errorf("认证模式首页缺少 data-auth-enabled=true")
 	}
-	if !strings.Contains(authedPage, `id="btn-logout" class="button ghost">退出登录</button>`) {
-		t.Errorf("认证模式应显示退出登录按钮")
-	}
 
-	js, _ := staticFS.ReadFile("static/app.js")
-	for _, want := range []string{
-		"document.body?.dataset.authEnabled !== 'false'",
-		"if (!authEnabled()) return true;",
-		"if (!authEnabled()) { machines = []; sessions = []; renderMachines(); renderMetrics(); return; }",
-	} {
-		if !strings.Contains(string(js), want) {
-			t.Errorf("app.js 缺少本机模式免认证检查 %q", want)
-		}
-	}
+	files := uiSource(t)
+	wantSource(t, files, "api.ts", `export const AUTH = authEnabled !== "false"`)
+	wantSource(t, files, "store.ts", "if (!AUTH) return")
+	wantSource(t, files, "shell.tsx", "AUTH")
 }
 
 // TestMachineTelemetryUIAndOverviewRefresh 检查机器列表与 model.Machine JSON 字段名一致，
@@ -740,31 +746,13 @@ func TestMachineTelemetryUIAndOverviewRefresh(t *testing.T) {
 		}
 	}
 
-	js, err := staticFS.ReadFile("static/app.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	src := string(js)
-	for _, want := range []string{
-		"machine.last_seen_at || machine.lastSeenAt",
-		"machine.client_version || machine.clientVersion || '—'",
-		"machine.lastIp || machine.last_ip || machine.lastIP || '—'",
-		"if (!force && loadingMachines) return;",
-		"const seq = ++machinesSeq;",
-		"if (seq !== machinesSeq) return;",
-		"if (seq === machinesSeq) loadingMachines = false;",
-		"if (nextMachines) machines = nextMachines;",
-		"if (nextSessions) sessions = nextSessions;",
-		"function shouldRefreshMachines() { return authEnabled() && authReady && (activeView === 'overview' || activeView === 'machines'); }",
-		"activeView = valid;",
-		"if(refresh && shouldRefreshMachines()) loadMachines();",
-		"openView(initial || 'overview', false);",
-		"if(await ensureAuth()){authReady=true;await Promise.all([loadState(),loadMachines()]);}",
-		"if(shouldRefreshMachines())loadMachines(false);",
-		"setInterval(refresh,POLL_MS); document.addEventListener('visibilitychange',refresh);",
-	} {
-		if !strings.Contains(src, want) {
-			t.Errorf("app.js 缺少 %q", want)
-		}
-	}
+	files := uiSource(t)
+	wantSource(t, files, "api.ts", "lastSeenAt?: string", "clientVersion?: string", "lastIp?: string")
+	wantSource(t, files, "pages/machines.tsx", ".lastSeenAt", ".clientVersion", ".lastIp")
+	wantSource(t, files, "store.ts",
+		"if (mine !== turn) return",
+		`["overview", "machines"].includes(pageNow())`,
+		"if (wantsMachines()) loadMachines()",
+		"setInterval(refresh, POLL)",
+		`document.addEventListener("visibilitychange", refresh)`)
 }

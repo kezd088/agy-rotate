@@ -31,7 +31,7 @@ import {
 } from "@/components/kit/values"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
-import { kindOf } from "@/pages/events"
+import { contentOf, kindOf } from "@/pages/events"
 import { GROUPS, STATUSES, WINDOWS, isUsable, labelOf, quotaOf, statusOf } from "@/pool"
 import { QuotaLeft } from "@/quota"
 import { goAccounts, hrefOf, type Ask } from "@/route"
@@ -304,10 +304,7 @@ function Events({ pool, load, now }: { pool: PoolState | null; load: Load; now: 
                     <Tag tone={kindOf(event.kind).tone}>{kindOf(event.kind).name}</Tag>
                   </span>
                   <span data-user-content data-content className="min-w-0 flex-1 text-foreground">
-                    <Clip>{event.detail || "—"}</Clip>
-                  </span>
-                  <span data-user-content className="w-56 min-w-0 shrink-0 max-lg:hidden">
-                    {event.email ? <Clip>{event.email}</Clip> : <None />}
+                    <Clip>{contentOf(event) || "—"}</Clip>
                   </span>
                   <span className="w-8 shrink-0">
                     <Ago at={Date.parse(event.time)} now={now} />

@@ -5,7 +5,6 @@ import {
   ChartIcon,
   ClockIcon,
   HourglassIcon,
-  MailIcon,
   UserIcon,
 } from "@/components/kit/icons"
 import type { Column } from "@/components/kit/table"
@@ -14,7 +13,7 @@ import { GROUPS, WINDOWS, isUsable, labelOf, quotaOf, statusOf, timeOf } from "@
 import { QuotaLeft } from "@/quota"
 
 /** 表窄了先藏谁：藏掉的抽屉里都有 */
-export const YIELDS = ["email", "checked", "requests"]
+export const YIELDS = ["checked", "requests"]
 
 const quotaColumn = (
   group: Group,
@@ -119,18 +118,5 @@ export const columnsOf = (now: number, threshold: number): Column<Account>[] => 
       return at === null ? <None /> : <Ago at={at} now={now} />
     },
     bone: <Bone.Count />,
-  },
-  {
-    id: "email",
-    name: "邮箱",
-    icon: MailIcon,
-    size: 240,
-    sort: (a) => a.email,
-    cell: (a) => (
-      <span data-user-content className="block min-w-0">
-        <Clip>{a.email}</Clip>
-      </span>
-    ),
-    bone: <Bone.Text className="w-36" />,
   },
 ]
