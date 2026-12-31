@@ -80,6 +80,11 @@ func (f *fakeKeys) SetLabel(_ context.Context, id, name, group string) error {
 	return f.err
 }
 
+func (f *fakeKeys) SetGroup(_ context.Context, ids []string, group string) error {
+	f.calls = append(f.calls, "set "+strings.Join(ids, ",")+" "+group)
+	return f.err
+}
+
 func (f *fakeKeys) RenameGroup(_ context.Context, from, to string) error {
 	f.calls = append(f.calls, "group "+from+" "+to)
 	return f.err
@@ -105,6 +110,7 @@ func TestKeyRoutes(t *testing.T) {
 	routes := []struct{ method, path, body, call string }{
 		{"POST", "/api/keys", `{"name":"测试","group":"甲/乙"}`, "create 测试 甲/乙"},
 		{"POST", "/api/keys/k1/label", `{"name":"新名","group":"丙"}`, "label k1 新名 丙"},
+		{"POST", "/api/key-groups/set", `{"ids":["k1","k2"],"group":"丙"}`, "set k1,k2 丙"},
 		{"POST", "/api/key-groups/rename", `{"from":"丙","to":"丁"}`, "group 丙 丁"},
 		{"POST", "/api/keys/k1/enabled", `{"enabled":false}`, "enabled k1 false"},
 		{"DELETE", "/api/keys/k1", "", "delete k1"},
@@ -160,7 +166,7 @@ func TestKeyRoutesNeedLogin(t *testing.T) {
 	if got := decode[map[string]string](t, rec); got["k1"] != "agy-full-secret" || rec.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("登录后取完整 Key：%v，%v", got, rec.Header())
 	}
-	for _, r := range [][2]string{{"POST", "/api/keys"}, {"POST", "/api/keys/k1/label"}, {"POST", "/api/key-groups/rename"}, {"POST", "/api/keys/k1/enabled"}, {"DELETE", "/api/keys/k1"}} {
+	for _, r := range [][2]string{{"POST", "/api/keys"}, {"POST", "/api/keys/k1/label"}, {"POST", "/api/key-groups/set"}, {"POST", "/api/key-groups/rename"}, {"POST", "/api/keys/k1/enabled"}, {"DELETE", "/api/keys/k1"}} {
 		if rec := doAuthReq(e, r[0], r[1], nil, ""); rec.Code != http.StatusUnauthorized {
 			t.Errorf("%s %s 未登录：%d", r[0], r[1], rec.Code)
 		}

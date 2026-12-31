@@ -134,6 +134,16 @@ func TestKeyRing(t *testing.T) {
 		t.Fatalf("重启后分组 %v", groups)
 	}
 
+	if err := ring.SetGroup(ctx, []string{fixed, "没有的"}, "丁"); !errors.Is(err, model.ErrNotFound) || ring.labels[fixed].Group == "丁" {
+		t.Fatalf("有一把不存在时应都不改：%v %+v", err, ring.labels[fixed])
+	}
+	if err := ring.SetGroup(ctx, []string{fixed}, " 丁 / 戊 "); err != nil {
+		t.Fatal(err)
+	}
+	if l := ring.labels[fixed]; l.Group != "丁/戊" || l.Name != "SPEED" {
+		t.Fatalf("一起改分组：%+v", l)
+	}
+
 	if err := ring.Delete(ctx, saved.ID); err != nil {
 		t.Fatal(err)
 	}

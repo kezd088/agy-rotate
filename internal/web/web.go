@@ -199,6 +199,7 @@ func (s *server) routes() http.Handler {
 		}
 		mutate("POST /api/keys", s.createKey)
 		mutate("POST /api/keys/{id}/label", s.setKeyLabel)
+		mutate("POST /api/key-groups/set", s.setKeysGroup)
 		mutate("POST /api/key-groups/rename", s.renameKeyGroup)
 		mutate("POST /api/keys/{id}/enabled", s.setKeyEnabled)
 		mutate("DELETE /api/keys/{id}", s.deleteKey)

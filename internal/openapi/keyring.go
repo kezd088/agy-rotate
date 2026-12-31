@@ -154,6 +154,28 @@ func (r *KeyRing) SetLabel(ctx context.Context, id, name, group string) error {
 	return r.putLabels(ctx, []model.KeyLabel{label})
 }
 
+// SetGroup 把几把 Key 一起放进一个分组，名称不动；group 为空是移出分组。有一把不存在就都不改。
+func (r *KeyRing) SetGroup(ctx context.Context, ids []string, group string) error {
+	group, err := cleanGroup(group)
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	labels := make([]model.KeyLabel, 0, len(ids))
+	for _, id := range ids {
+		k := r.find(id)
+		if k == nil {
+			return model.ErrNotFound
+		}
+		labels = append(labels, model.KeyLabel{KeyID: id, Name: r.nameOf(*k), Group: group})
+	}
+	if len(labels) == 0 {
+		return fmt.Errorf("%w: 没选 Key", model.ErrInvalid)
+	}
+	return r.putLabels(ctx, labels)
+}
+
 // RenameGroup 把一个分组改名或挪到别处，下级分组跟着走。
 func (r *KeyRing) RenameGroup(ctx context.Context, from, to string) error {
 	from, err := cleanGroup(from)

@@ -26,7 +26,7 @@ import {
 } from "@/components/kit/icons"
 import { IconKey, IconTip } from "@/components/kit/icon-key"
 import { type Sorting } from "@/components/kit/sort-key"
-import { DataTable, type Column } from "@/components/kit/table"
+import { DataTable, NONE_PICKED, type Column, type Picked } from "@/components/kit/table"
 import { toastUndo } from "@/components/kit/toaster"
 import { TopBar } from "@/components/kit/topbar"
 import {
@@ -54,7 +54,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { RemoveDialog } from "@/confirm"
-import { EditGroup, EditKey, NewKeyFlow } from "@/pages/key-forms"
+import { EditGroup, EditKey, MoveKeys, NewKeyFlow } from "@/pages/key-forms"
 import { depthOf, flatOf, leavesInOrder, leavesOf, pathsOf, treeOf, type Row } from "@/pages/key-tree"
 import { short, timeOf } from "@/pool"
 import { usePage } from "@/route"
@@ -256,35 +256,59 @@ const columnsOf = (
   },
 ]
 
-const switchTo = (k: KeyUsage, enabled: boolean) =>
-  api("POST", `${pathOf(k)}/enabled`, { enabled })
-
-async function setEnabled(k: KeyUsage, enabled: boolean) {
-  const name = enabled ? "启用" : "停用"
-  try {
-    await switchTo(k, enabled)
-    toastUndo(
-      `已${name}`,
-      () => {
-        switchTo(k, !enabled)
-          .catch((error) => toast.error(`撤销失败：${whyOf(error)}`))
-          .finally(loadPool)
-      },
-      "key.undo"
-    )
-  } catch (error) {
-    toast.error(`${name}失败：${whyOf(error)}`)
-  }
+/** 一把或几把做同一件事，返回没做成的原因 */
+async function run(who: KeyUsage[], send: (k: KeyUsage) => Promise<unknown>) {
+  const failed: string[] = []
+  for (const got of await Promise.allSettled(who.map(send)))
+    if (got.status === "rejected") failed.push(whyOf(got.reason))
   await loadPool()
+  return failed
 }
-async function remove(k: KeyUsage) {
-  try {
-    await api("DELETE", pathOf(k))
-    toast.success("已删除")
-  } catch (error) {
-    toast.error(`删除失败：${whyOf(error)}`)
-  }
+const failure = (name: string, who: KeyUsage[], failed: string[]) =>
+  toast.error(
+    who.length === 1 ? `${name}失败：${failed[0]}` : `${name}：${failed.length} 个失败，${failed[0]}`
+  )
+const told = (done: string, who: KeyUsage[]) => (who.length > 1 ? `${done} ${who.length} 个` : done)
+
+const switchTo = (who: KeyUsage[], enabled: boolean) =>
+  run(who, (k) => api("POST", `${pathOf(k)}/enabled`, { enabled }))
+
+async function setEnabled(who: KeyUsage[], enabled: boolean) {
+  const name = enabled ? "启用" : "停用"
+  const failed = await switchTo(who, enabled)
+  if (failed.length) return failure(name, who, failed)
+  toastUndo(
+    told(`已${name}`, who),
+    () => {
+      switchTo(who, !enabled).then((bad) => bad.length && failure("撤销", who, bad))
+    },
+    "key.undo"
+  )
+}
+async function remove(who: KeyUsage[]) {
+  const failed = await run(who, (k) => api("DELETE", pathOf(k)))
+  if (failed.length) failure("删除", who, failed)
+  else toast.success(told("已删除", who))
+}
+const putIn = (who: KeyUsage[], group: string) =>
+  api("POST", "/api/key-groups/set", { ids: who.map((k) => k.keyId), group })
+/** 撤销时各回各的分组 */
+async function moveTo(who: KeyUsage[], group: string) {
+  await putIn(who, group)
   await loadPool()
+  toastUndo(
+    told(group ? "已移动" : "已移出分组", who),
+    async () => {
+      try {
+        for (const was of new Set(who.map((k) => k.group)))
+          await putIn(who.filter((k) => k.group === was), was)
+      } catch (error) {
+        failure("撤销", who, [whyOf(error)])
+      }
+      await loadPool()
+    },
+    "key.undo-move"
+  )
 }
 
 export const KeysPage = memo(function KeysPage() {
@@ -295,9 +319,12 @@ export const KeysPage = memo(function KeysPage() {
   const [query, setQuery] = useState("")
   const [sorting, setSorting] = useState<Sorting>(null)
   const [openId, setOpenId] = useState<string | null>(null)
-  const [removing, setRemoving] = useState<KeyUsage | null>(null)
+  const [removing, setRemoving] = useState<KeyUsage[]>([])
   const [removeOpen, setRemoveOpen] = useState(false)
   const [newOpen, setNewOpen] = useState(false)
+  const [picked, setPicked] = useState<Picked>(NONE_PICKED)
+  const [moving, setMoving] = useState<KeyUsage[]>([])
+  const [moveOpen, setMoveOpen] = useState(false)
   // 关上时还在淡出，内容留到动完，所以开合和内容分开记
   const [editing, setEditing] = useState<Row | null>(null)
   const [editOpen, setEditOpen] = useState(false)
@@ -352,8 +379,8 @@ export const KeysPage = memo(function KeysPage() {
     setEditing(k)
     setEditOpen(true)
   }
-  function askRemove(k: Row) {
-    setRemoving(k)
+  function askRemove(who: KeyUsage[]) {
+    setRemoving(who)
     setRemoveOpen(true)
   }
   /** 对一行能做的事，删除另放 */
@@ -373,7 +400,7 @@ export const KeysPage = memo(function KeysPage() {
                   id: "enabled",
                   icon: k.active ? StopIcon : PlayIcon,
                   name: k.active ? "停用" : "启用",
-                  onClick: () => setEnabled(k, !k.active),
+                  onClick: () => setEnabled([k], !k.active),
                 },
               ]
             : []),
@@ -443,7 +470,7 @@ export const KeysPage = memo(function KeysPage() {
                   <DropdownMenuItem
                     variant="destructive"
                     data-action-id="key-menu.remove"
-                    onClick={() => askRemove(k)}
+                    onClick={() => askRemove([k])}
                   >
                     <TrashIcon />
                     删除
@@ -466,6 +493,41 @@ export const KeysPage = memo(function KeysPage() {
         onClearFilter={() => setQuery("")}
         sorting={sorting}
         onSortingChange={setSorting}
+        picked={picked}
+        onPickedChange={setPicked}
+        bulk={(chosen) => {
+          // 已移除的只剩用量，什么都做不了；服务器配置里的只能移分组
+          const here = chosen.filter((k) => !isGone(k))
+          const own = here.filter((k) => k.managed)
+          const off = own.filter((k) => !k.active)
+          const on = own.filter((k) => k.active)
+          const turn = (who: KeyUsage[], enabled: boolean) => {
+            void setEnabled(who, enabled)
+            setPicked(NONE_PICKED)
+          }
+          return [
+            {
+              id: "move",
+              icon: FolderIcon,
+              name: "移到分组",
+              count: here.length,
+              onClick: () => {
+                setMoving(here)
+                setMoveOpen(true)
+              },
+            },
+            { id: "enable", icon: PlayIcon, name: "启用", count: off.length, onClick: () => turn(off, true) },
+            { id: "disable", icon: StopIcon, name: "停用", count: on.length, onClick: () => turn(on, false) },
+            {
+              id: "remove",
+              icon: TrashIcon,
+              name: "删除",
+              danger: true,
+              count: own.length,
+              onClick: () => askRemove(own),
+            },
+          ]
+        }}
         openId={openId}
         onOpen={(k) => setOpenId(k?.keyId ?? null)}
       />
@@ -486,7 +548,7 @@ export const KeysPage = memo(function KeysPage() {
                   icon: TrashIcon,
                   name: "删除",
                   danger: true,
-                  onClick: () => askRemove(k),
+                  onClick: () => askRemove([k]),
                 },
               ]
             : []
@@ -549,9 +611,12 @@ export const KeysPage = memo(function KeysPage() {
         open={removeOpen}
         onOpenChange={setRemoveOpen}
         title="删除 Key"
-        names={removing ? [labelOf(removing)] : []}
+        names={removing.map(labelOf)}
         actionId="key-remove"
-        onRemove={() => removing && remove(removing)}
+        onRemove={() => {
+          setPicked(NONE_PICKED)
+          remove(removing)
+        }}
       />
       <FormDialog
         open={newOpen && !away}
@@ -560,6 +625,21 @@ export const KeysPage = memo(function KeysPage() {
         actionId="key-new"
       >
         <NewKeyFlow groups={paths} />
+      </FormDialog>
+      <FormDialog
+        open={moveOpen && !away}
+        onOpenChange={setMoveOpen}
+        title={`移到分组 · ${moving.length} 个`}
+        actionId="key-move"
+      >
+        <MoveKeys
+          groups={paths}
+          onMove={(group) => moveTo(moving, group)}
+          onDone={() => {
+            setMoveOpen(false)
+            setPicked(NONE_PICKED)
+          }}
+        />
       </FormDialog>
       <FormDialog
         open={editOpen && !away}

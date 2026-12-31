@@ -678,11 +678,13 @@ func TestEmailShownOnce(t *testing.T) {
 	}
 }
 
-// TestBulkOnlyOnAccounts 检查只有账号池能勾选几行一起操作，机器、Key、事件都是逐个来。
-func TestBulkOnlyOnAccounts(t *testing.T) {
+// TestBulkWhere 检查账号池和 Key 能勾选几行一起操作，机器、事件是逐个来。
+func TestBulkWhere(t *testing.T) {
 	files := uiSource(t)
 	wantSource(t, files, "accounts/page.tsx", "bulk={")
-	for _, name := range []string{"pages/machines.tsx", "pages/keys.tsx", "pages/events.tsx"} {
+	// 服务器配置里的 Key 只能移分组
+	wantSource(t, files, "pages/keys.tsx", "bulk={", "here.filter((k) => k.managed)")
+	for _, name := range []string{"pages/machines.tsx", "pages/events.tsx"} {
 		if files[name] == "" || strings.Contains(files[name], "bulk={") {
 			t.Errorf("ui/src/%s 不应有批量操作", name)
 		}

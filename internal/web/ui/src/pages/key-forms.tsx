@@ -189,3 +189,28 @@ export function EditGroup({ from, onClose }: { from: string; onClose: () => void
     </DialogForm>
   )
 }
+
+/** 几把一起移到一个分组，空着是移出分组 */
+export function MoveKeys({
+  groups,
+  onMove,
+  onDone,
+}: {
+  groups: string[]
+  onMove: (group: string) => Promise<unknown>
+  onDone: () => void
+}) {
+  const [group, setGroup] = useState("")
+  return (
+    <DialogForm
+      submit={group.trim() ? "移动" : "移出分组"}
+      dirty={!!group}
+      onSubmit={() => onMove(group.trim())}
+      onDone={onDone}
+    >
+      <FieldGroup>
+        <GroupField value={group} onChange={setGroup} groups={groups} />
+      </FieldGroup>
+    </DialogForm>
+  )
+}

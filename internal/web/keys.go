@@ -12,6 +12,7 @@ type KeyAdmin interface {
 	Secrets() map[string]string
 	Create(ctx context.Context, name, group string) (model.APIKey, error)
 	SetLabel(ctx context.Context, id, name, group string) error
+	SetGroup(ctx context.Context, ids []string, group string) error
 	RenameGroup(ctx context.Context, from, to string) error
 	SetEnabled(ctx context.Context, id string, enabled bool) error
 	Delete(ctx context.Context, id string) error
@@ -47,6 +48,17 @@ func (s *server) setKeyLabel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.reply(w, r, nil, s.cfg.Keys.SetLabel(r.Context(), r.PathValue("id"), body.Name, body.Group))
+}
+
+func (s *server) setKeysGroup(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IDs   []string `json:"ids"`
+		Group string   `json:"group"`
+	}
+	if !decodeJSON(w, r, maxBody, &body) {
+		return
+	}
+	s.reply(w, r, nil, s.cfg.Keys.SetGroup(r.Context(), body.IDs, body.Group))
 }
 
 func (s *server) renameKeyGroup(w http.ResponseWriter, r *http.Request) {
