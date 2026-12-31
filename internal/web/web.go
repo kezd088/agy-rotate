@@ -136,6 +136,11 @@ func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.index)
 	mux.HandleFunc("GET /static/{path...}", serveStatic)
+	// 不看页面里写的图标、直接来要这个地址的也给
+	mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) {
+		r.SetPathValue("path", "favicon.ico")
+		serveStatic(w, r)
+	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
@@ -239,7 +244,7 @@ func (s *server) routes() http.Handler {
 }
 
 func (s *server) publicPath(path string) bool {
-	return path == "/healthz" || path == "/login" || path == "/oauth-callback" || strings.HasPrefix(path, "/gateway/") ||
+	return path == "/healthz" || path == "/login" || path == "/favicon.ico" || path == "/oauth-callback" || strings.HasPrefix(path, "/gateway/") ||
 		strings.HasPrefix(path, "/v1/") ||
 		path == "/api/auth/login" || path == "/api/auth/me" || strings.HasPrefix(path, "/static/")
 }
@@ -308,6 +313,7 @@ var staticTypes = map[string]string{
 	".js":    "text/javascript; charset=utf-8",
 	".css":   "text/css; charset=utf-8",
 	".svg":   "image/svg+xml",
+	".ico":   "image/x-icon",
 	".woff2": "font/woff2",
 }
 

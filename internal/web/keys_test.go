@@ -298,3 +298,12 @@ func TestMachineOperationsRecorded(t *testing.T) {
 		t.Fatalf("记了 %q", said)
 	}
 }
+
+func TestFaviconWithoutLogin(t *testing.T) {
+	e := newAuthedEnv(t, "test-password-1")
+	for _, path := range []string{"/favicon.ico", "/static/favicon.ico", "/static/favicon.svg"} {
+		if rec := doAuthReq(e, "GET", path, nil, ""); rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Type"), "image/") || rec.Body.Len() == 0 {
+			t.Errorf("%s 没登录也要拿得到图标：%d %s", path, rec.Code, rec.Header().Get("Content-Type"))
+		}
+	}
+}

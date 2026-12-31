@@ -527,7 +527,7 @@ func TestIndexAndStatic(t *testing.T) {
 	}
 
 	// 三个页面引用的文件都要嵌进程序、类型正确；带哈希的长期缓存，其余每次都问一遍。
-	types := map[string]string{".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2"}
+	types := map[string]string{".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".woff2": "font/woff2"}
 	refs := map[string]bool{}
 	for _, page := range []string{"index.html", "login.html", "result.html"} {
 		b, err := staticFS.ReadFile("static/" + page)
