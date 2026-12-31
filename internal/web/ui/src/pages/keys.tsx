@@ -1,26 +1,31 @@
-import { memo, useMemo, useRef, useState } from "react"
+import { memo, useEffect, useMemo, useRef, useState } from "react"
 
 import { toast } from "sonner"
 
-import { api, whyOf, type Counts, type KeyUsage, type NewKey } from "@/api"
-import { CommandLine } from "@/command"
+import { api, whyOf, type Counts, type KeyUsage } from "@/api"
+import { copyAndTell } from "@/components/kit/copy"
 import { Drawer, DrawerHead, KeyNums, Line, Section, SmallTable } from "@/components/kit/drawer"
-import { DialogForm, FormDialog } from "@/components/kit/form-dialog"
+import { FormDialog } from "@/components/kit/form-dialog"
 import {
   ActivityIcon,
   AlertIcon,
   CalendarIcon,
   ChartIcon,
   ClockIcon,
+  CopyIcon,
+  EditIcon,
+  FolderIcon,
   KeyIcon,
   LayersIcon,
+  MoreIcon,
   PlayIcon,
   PlusIcon,
   StopIcon,
   TerminalIcon,
   TrashIcon,
 } from "@/components/kit/icons"
-import { inOrder, type Sorting } from "@/components/kit/sort-key"
+import { IconKey, IconTip } from "@/components/kit/icon-key"
+import { type Sorting } from "@/components/kit/sort-key"
 import { DataTable, type Column } from "@/components/kit/table"
 import { toastUndo } from "@/components/kit/toaster"
 import { TopBar } from "@/components/kit/topbar"
@@ -28,22 +33,31 @@ import {
   Ago,
   Bone,
   Clip,
+  Dot,
   Figure,
+  HELD,
   Hint,
   More,
   None,
   Num,
   Pair,
+  PartOf,
   Tag,
   count,
   fullTime,
 } from "@/components/kit/values"
 import { Button } from "@/components/ui/button"
-import { DialogClose, DialogFooter } from "@/components/ui/dialog"
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
-import { Input } from "@/components/ui/input"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { RemoveDialog } from "@/confirm"
+import { EditGroup, EditKey, NewKeyFlow } from "@/pages/key-forms"
+import { depthOf, flatOf, leavesInOrder, leavesOf, pathsOf, treeOf, type Row } from "@/pages/key-tree"
 import { short, timeOf } from "@/pool"
+import { usePage } from "@/route"
 import { useAway } from "@/stage"
 import { loadPool, useNow, useStore } from "@/store"
 
@@ -53,10 +67,11 @@ const PERIODS = [
   { id: "total", name: "累计" },
 ] as const
 
-const YIELDS = ["key", "today"]
-const NAME_MAX = 40
+const YIELDS = ["models", "today", "total"]
+const GROUPED = "agy-rotate.keys.grouped"
 const NONE: KeyUsage[] = []
-const idOf = (k: KeyUsage) => k.keyId
+const idOf = (k: Row) => k.keyId
+const childrenOf = (k: Row) => k.children
 const labelOf = (k: KeyUsage) => k.name || k.key
 const pathOf = (k: KeyUsage) => `/api/keys/${encodeURIComponent(k.keyId)}`
 /** 停用的还在，能再启用；已移除的只剩用量 */
@@ -84,13 +99,30 @@ const Spend = ({ of }: { of: Counts }) => (
   </Hint>
 )
 
-const columnsOf = (now: number): Column<KeyUsage>[] => [
+const Status = ({ k }: { k: Row }) => {
+  if (!k.children) return <StatusTag k={k} />
+  const all = leavesOf(k).filter((one) => !isGone(one))
+  const on = all.filter((one) => one.active).length
+  return (
+    <Hint tip={`${all.length} 个里在用 ${on} 个`} render={<span className="tabular-nums" />}>
+      {`${on}/${all.length}`}
+    </Hint>
+  )
+}
+
+const columnsOf = (
+  now: number,
+  grouped: boolean,
+  copy: (k: KeyUsage) => void
+): Column<Row>[] => [
   {
     id: "name",
     name: "名称",
     icon: KeyIcon,
-    size: 176,
+    size: 200,
     sort: labelOf,
+    mark: (k) =>
+      k.kind === "group" ? <FolderIcon /> : k.kind === "loose" ? <Dot tone="neutral" /> : <KeyIcon />,
     cell: (k) => (
       <span data-user-content>
         <Clip className={k.active ? "text-foreground" : "text-muted-foreground"}>{labelOf(k)}</Clip>
@@ -104,27 +136,34 @@ const columnsOf = (now: number): Column<KeyUsage>[] => [
     icon: ActivityIcon,
     size: 96,
     sort: (k) => (k.active ? 0 : isGone(k) ? 2 : 1),
-    cell: (k) => <StatusTag k={k} />,
+    cell: (k) => <Status k={k} />,
     bone: <Bone.Tag />,
   },
   {
     id: "key",
     name: "Key",
     icon: TerminalIcon,
-    size: 120,
-    // 已移除的，后端把名字也填在这里，不重写一遍
+    size: 152,
     cell: (k) =>
-      !isGone(k) ? (
-        <span className="block min-w-0 font-mono text-xs">
-          <Clip>{k.key}</Clip>
-        </span>
-      ) : (
+      k.children || isGone(k) ? (
         <None />
+      ) : (
+        <span className="flex min-w-0 items-center gap-1 font-mono text-xs">
+          <Clip>{k.key}</Clip>
+          <span {...HELD}>
+            <IconKey
+              icon={CopyIcon}
+              name="复制完整 Key"
+              data-action-id="keys.copy"
+              onClick={() => copy(k)}
+            />
+          </span>
+        </span>
       ),
     bone: <Bone.Text className="w-20" />,
   },
   ...PERIODS.map(
-    ({ id, name }): Column<KeyUsage> => ({
+    ({ id, name }): Column<Row> => ({
       id,
       name,
       icon: id === "total" ? ChartIcon : CalendarIcon,
@@ -135,6 +174,21 @@ const columnsOf = (now: number): Column<KeyUsage>[] => [
       bone: <Bone.Usage />,
     })
   ),
+  ...(grouped
+    ? [
+        {
+          id: "share",
+          name: "占上级",
+          icon: LayersIcon,
+          size: 128,
+          sort: (k) => (k.whole ? k.week.totalTokens / k.whole : 0),
+          cell: (k) => (
+            <PartOf share name="近 7 天 tokens 占上级" part={k.week.totalTokens} whole={k.whole} />
+          ),
+          bone: <Bone.Usage />,
+        } satisfies Column<Row>,
+      ]
+    : []),
   {
     id: "errors",
     name: "7d 错误",
@@ -216,93 +270,97 @@ async function remove(k: KeyUsage) {
   await loadPool()
 }
 
-function NameForm({ onMade }: { onMade: (made: NewKey) => void }) {
-  const [name, setName] = useState("")
-  const [tried, setTried] = useState(false)
-  const got = useRef<NewKey>(null)
-  const shown = tried && !name.trim() ? "没填" : null
-  return (
-    <DialogForm
-      submit="新建"
-      dirty={!!name.trim()}
-      onSubmit={() => {
-        setTried(true)
-        if (!name.trim()) return false
-        return api<NewKey>("POST", "/api/keys", { name: name.trim() }).then((made) => {
-          got.current = made
-          loadPool()
-        })
-      }}
-      onDone={() => got.current && onMade(got.current)}
-    >
-      <FieldGroup>
-        <Field data-invalid={!!shown} data-user-content>
-          <div className="flex h-5 items-center justify-between gap-2">
-            <FieldLabel htmlFor="key-name">名称</FieldLabel>
-            <FieldError>{shown}</FieldError>
-          </div>
-          <Input
-            id="key-name"
-            autoComplete="off"
-            maxLength={NAME_MAX}
-            aria-invalid={!!shown}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-        </Field>
-      </FieldGroup>
-    </DialogForm>
-  )
-}
-
-/** 完整的 Key 只在这里出现一次，关了就只剩打码的 */
-const MadeKey = ({ made }: { made: NewKey }) => (
-  <div className="flex flex-col gap-6">
-    <FieldGroup>
-      <Field>
-        <span className="text-foreground">Key</span>
-        <CommandLine actionId="key-new.key">{made.key}</CommandLine>
-        <FieldDescription>只显示这一次，关掉前先复制</FieldDescription>
-      </Field>
-      <Field>
-        <span className="text-foreground">接口地址</span>
-        <CommandLine actionId="key-new.base">{`${location.origin}/v1`}</CommandLine>
-      </Field>
-    </FieldGroup>
-    <DialogFooter>
-      <DialogClose data-action-id="key-new.done" render={<Button />}>
-        完成
-      </DialogClose>
-    </DialogFooter>
-  </div>
-)
-
-function NewKeyFlow() {
-  const [made, setMade] = useState<NewKey | null>(null)
-  return made ? <MadeKey made={made} /> : <NameForm onMade={setMade} />
-}
-
 export const KeysPage = memo(function KeysPage() {
   const { pool, load } = useStore()
   const now = useNow()
   const away = useAway()
+  const page = usePage()
   const [query, setQuery] = useState("")
   const [sorting, setSorting] = useState<Sorting>(null)
   const [openId, setOpenId] = useState<string | null>(null)
   const [removing, setRemoving] = useState<KeyUsage | null>(null)
   const [removeOpen, setRemoveOpen] = useState(false)
   const [newOpen, setNewOpen] = useState(false)
+  // 关上时还在淡出，内容留到动完，所以开合和内容分开记
+  const [editing, setEditing] = useState<Row | null>(null)
+  const [editOpen, setEditOpen] = useState(false)
+  const [grouped, setGrouped] = useState(() => localStorage.getItem(GROUPED) === "1")
+  /** 完整的 Key，按标识；开着这一页才取 */
+  const secrets = useRef<Record<string, string>>({})
   const table = useRef<HTMLTableElement>(null)
   const keys = pool?.keyUsage ?? NONE
-  const columns = useMemo(() => columnsOf(now), [now])
-  const rows = useMemo(() => {
+  const ids = keys.map((k) => k.keyId).join()
+  useEffect(() => {
+    if (page !== "keys" || !ids) return
+    api<Record<string, string>>("GET", "/api/keys").then(
+      (got) => (secrets.current = got),
+      () => {} // 没取到的，点复制时再取
+    )
+  }, [page, ids])
+  const columns = useMemo(
+    () =>
+      columnsOf(now, grouped, async (k) => {
+        try {
+          // 已经取到的在点的这一下里直接复制：先等了别的，http 地址下浏览器不让写剪贴板
+          if (!secrets.current[k.keyId])
+            secrets.current = await api<Record<string, string>>("GET", "/api/keys")
+          await copyAndTell(secrets.current[k.keyId])
+        } catch (error) {
+          toast.error(`没复制上：${whyOf(error)}`)
+        }
+      }),
+    [now, grouped]
+  )
+  const found = useMemo(() => {
     const words = query.trim().toLowerCase()
     return keys.filter(
       (k) =>
         !words ||
-        `${k.name} ${k.key} ${k.models.map(modelOf).join(" ")}`.toLowerCase().includes(words)
+        `${k.name} ${k.group} ${k.key} ${k.models.map(modelOf).join(" ")}`.toLowerCase().includes(words)
     )
   }, [keys, query])
+  const shape = grouped ? treeOf : flatOf
+  const all = useMemo(() => shape(keys), [shape, keys])
+  const rows = useMemo(() => shape(found), [shape, found])
+  const paths = useMemo(() => pathsOf(keys), [keys])
+  const among = leavesInOrder(rows, columns, sorting)
+  const opened = [...paths.map((path) => `group:${path}`), "loose:"]
+
+  function regroup() {
+    localStorage.setItem(GROUPED, grouped ? "0" : "1")
+    setGrouped(!grouped)
+    if (sorting?.id === "share") setSorting(null)
+  }
+  function edit(k: Row) {
+    setEditing(k)
+    setEditOpen(true)
+  }
+  function askRemove(k: Row) {
+    setRemoving(k)
+    setRemoveOpen(true)
+  }
+  /** 对一行能做的事，删除另放 */
+  const keysOf = (k: Row) =>
+    k.kind === "loose" || (k.kind === "key" && isGone(k))
+      ? []
+      : [
+          {
+            id: "edit",
+            icon: EditIcon,
+            name: k.kind === "group" ? "改分组名" : "改名称、分组",
+            onClick: () => edit(k),
+          },
+          ...(k.managed
+            ? [
+                {
+                  id: "enabled",
+                  icon: k.active ? StopIcon : PlayIcon,
+                  name: k.active ? "停用" : "启用",
+                  onClick: () => setEnabled(k, !k.active),
+                },
+              ]
+            : []),
+        ]
 
   const newKey = (actionId: string, size?: "sm") => (
     <Button size={size} data-action-id={actionId} disabled={!pool} onClick={() => setNewOpen(true)}>
@@ -319,14 +377,66 @@ export const KeysPage = memo(function KeysPage() {
         search={{ label: "搜 Key", value: query, onChange: setQuery }}
         disabled={!pool}
       >
+        <IconTip name={grouped ? "取消分组" : "按分组看"}>
+          <Button
+            variant={grouped ? "secondary" : "outline"}
+            size="icon-sm"
+            aria-pressed={grouped}
+            data-action-id="key.grouped"
+            disabled={!pool}
+            onClick={regroup}
+          >
+            <FolderIcon />
+          </Button>
+        </IconTip>
         {newKey("key.new", "sm")}
       </TopBar>
       <DataTable
+        // 换看法、多了少了分组时换一张新的：分组一上来都展开
+        key={grouped ? opened.join() : "flat"}
         ref={table}
         columns={columns}
         yields={YIELDS}
-        numbered
-        all={keys}
+        numbered={!grouped}
+        tree={
+          grouped
+            ? { childrenOf, levels: Math.max(2, depthOf(all)), opened, reveal: !!query.trim(), folds: true }
+            : undefined
+        }
+        menu={(k) => {
+          const can = keysOf(k)
+          if (!can.length) return null
+          return (
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                data-action-id="key-menu.open"
+                render={<Button variant="ghost" size="icon-xs" />}
+                aria-label={`${labelOf(k)} 的操作`}
+              >
+                <MoreIcon />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {can.map(({ id, icon: Icon, name, onClick }) => (
+                  <DropdownMenuItem key={id} data-action-id={`key-menu.${id}`} onClick={onClick}>
+                    <Icon />
+                    {name}
+                  </DropdownMenuItem>
+                ))}
+                {k.managed && (
+                  <DropdownMenuItem
+                    variant="destructive"
+                    data-action-id="key-menu.remove"
+                    onClick={() => askRemove(k)}
+                  >
+                    <TrashIcon />
+                    删除
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )
+        }}
+        all={all}
         rows={rows}
         rowId={idOf}
         labelOf={labelOf}
@@ -345,10 +455,10 @@ export const KeysPage = memo(function KeysPage() {
       <Drawer
         wide
         trail="调用方 Key"
-        of={away ? null : (keys.find((k) => k.keyId === openId) ?? null)}
-        among={inOrder(rows, columns, sorting)}
+        of={away ? null : (among.find((k) => k.keyId === openId) ?? null)}
+        among={among}
         onStep={(k) => setOpenId(k.keyId)}
-        onClose={() => !removeOpen && setOpenId(null)}
+        onClose={() => !removeOpen && !editOpen && setOpenId(null)}
         table={table}
         actionId="key-drawer"
         keys={(k) =>
@@ -359,10 +469,7 @@ export const KeysPage = memo(function KeysPage() {
                   icon: TrashIcon,
                   name: "删除",
                   danger: true,
-                  onClick: () => {
-                    setRemoving(k)
-                    setRemoveOpen(true)
-                  },
+                  onClick: () => askRemove(k),
                 },
               ]
             : []
@@ -378,18 +485,7 @@ export const KeysPage = memo(function KeysPage() {
                 name={labelOf(k)}
                 sub={k.name ? k.key : null}
                 actionId="key"
-                keys={
-                  k.managed
-                    ? [
-                        {
-                          id: "enabled",
-                          icon: k.active ? StopIcon : PlayIcon,
-                          name: k.active ? "停用" : "启用",
-                          onClick: () => setEnabled(k, !k.active),
-                        },
-                      ]
-                    : undefined
-                }
+                keys={keysOf(k)}
               >
                 <StatusTag k={k} />
               </DrawerHead>
@@ -409,8 +505,9 @@ export const KeysPage = memo(function KeysPage() {
                 <Line name="最近使用">
                   {used === null ? <None /> : <Ago at={used} now={now} />}
                 </Line>
+                <Line name="分组">{k.group ? <Clip>{k.group}</Clip> : <None />}</Line>
                 {!isGone(k) && (
-                  <Line name="来源">{k.managed ? "网页新建" : "服务器配置，网页上不能改"}</Line>
+                  <Line name="来源">{k.managed ? "网页新建" : "服务器配置，网页上不能停用、删除"}</Line>
                 )}
                 {created !== null && <Line name="创建于">{fullTime(created)}</Line>}
               </Section>
@@ -445,7 +542,19 @@ export const KeysPage = memo(function KeysPage() {
         title="新建 Key"
         actionId="key-new"
       >
-        <NewKeyFlow />
+        <NewKeyFlow groups={paths} />
+      </FormDialog>
+      <FormDialog
+        open={editOpen && !away}
+        onOpenChange={setEditOpen}
+        title={editing?.kind === "group" ? "改分组名" : "编辑 Key"}
+        actionId="key-edit"
+      >
+        {editing?.kind === "group" ? (
+          <EditGroup from={editing.group} onClose={() => setEditOpen(false)} />
+        ) : (
+          editing && <EditKey of={editing} groups={paths} onClose={() => setEditOpen(false)} />
+        )}
       </FormDialog>
     </>
   )

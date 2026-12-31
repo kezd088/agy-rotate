@@ -1,7 +1,7 @@
 // Package store 用 SQLite（modernc.org/sqlite，纯 Go）实现 model.Store。
 //
 // 数据库只由服务进程一个进程访问：单连接、rollback journal（不开 WAL，避免共享内存在 virtiofs 上出问题）、
-// busy_timeout 5000ms。库里存 refresh_token 明文，靠文件权限保护：数据库文件 0600，新建的目录 0700。
+// busy_timeout 5000ms。库里存 refresh_token 和调用方 Key 明文，靠文件权限保护：数据库文件 0600，新建的目录 0700。
 // 时间统一存 Unix 纳秒整数（可表示 1678–2262 年），零值存 NULL，读回为 UTC。
 package store
 
@@ -146,11 +146,14 @@ var migrations = []string{
 	) STRICT;`,
 	`CREATE TABLE api_keys (
 		id         TEXT PRIMARY KEY, -- 和 key_usage.key_id 同一个标识
-		name       TEXT NOT NULL UNIQUE,
-		key_hash   TEXT NOT NULL UNIQUE,
-		masked     TEXT NOT NULL,
+		key        TEXT NOT NULL UNIQUE, -- 完整的 Key，看板要能随时复制；和 refresh_token 一样靠文件权限保护
 		enabled    INTEGER NOT NULL,
 		created_at INTEGER NOT NULL
+	) STRICT;
+	CREATE TABLE key_labels ( -- 配置文件里的 Key 也能改名、分组，所以不放在 api_keys 里
+		key_id TEXT PRIMARY KEY,
+		name   TEXT NOT NULL,
+		grp    TEXT NOT NULL -- 分组路径，用 / 分上下级；空是未分组
 	) STRICT;`,
 }
 

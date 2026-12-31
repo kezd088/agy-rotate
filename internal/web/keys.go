@@ -7,28 +7,57 @@ import (
 	"github.com/riba2534/agy-rotate/internal/model"
 )
 
-// KeyAdmin 管理看板里新建的调用方 Key。配置文件里的 Key 不归它管。
+// KeyAdmin 管理调用方 Key。配置文件里的 Key 能改名称和分组，不能停用、删除。
 type KeyAdmin interface {
-	Create(ctx context.Context, name string) (key string, saved model.APIKey, err error)
+	Secrets() map[string]string
+	Create(ctx context.Context, name, group string) (model.APIKey, error)
+	SetLabel(ctx context.Context, id, name, group string) error
+	RenameGroup(ctx context.Context, from, to string) error
 	SetEnabled(ctx context.Context, id string, enabled bool) error
 	Delete(ctx context.Context, id string) error
 }
 
-// createKey 返回的完整 Key 只有这一次；日志只记名称和标识。
+type keyLabelBody struct {
+	Name  string `json:"name"`
+	Group string `json:"group"`
+}
+
+// keySecrets 返回完整的 Key，给看板复制用。单独一个接口：/api/state 每几秒取一次，里面只有打码的。
+func (s *server) keySecrets(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.cfg.Keys.Secrets())
+}
+
 func (s *server) createKey(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Name string `json:"name"`
-	}
+	var body keyLabelBody
 	if !decodeJSON(w, r, maxBody, &body) {
 		return
 	}
-	key, saved, err := s.cfg.Keys.Create(r.Context(), body.Name)
+	k, err := s.cfg.Keys.Create(r.Context(), body.Name, body.Group)
 	if err != nil {
 		s.reply(w, r, nil, err)
 		return
 	}
-	s.log.Info("web: 已新建调用方 Key", "name", saved.Name, "id", saved.ID)
-	writeJSON(w, http.StatusOK, map[string]string{"key": key, "keyId": saved.ID, "name": saved.Name})
+	s.log.Info("web: 已新建调用方 Key", "id", k.ID)
+	writeJSON(w, http.StatusOK, map[string]string{"key": k.Key, "keyId": k.ID})
+}
+
+func (s *server) setKeyLabel(w http.ResponseWriter, r *http.Request) {
+	var body keyLabelBody
+	if !decodeJSON(w, r, maxBody, &body) {
+		return
+	}
+	s.reply(w, r, nil, s.cfg.Keys.SetLabel(r.Context(), r.PathValue("id"), body.Name, body.Group))
+}
+
+func (s *server) renameKeyGroup(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		From string `json:"from"`
+		To   string `json:"to"`
+	}
+	if !decodeJSON(w, r, maxBody, &body) {
+		return
+	}
+	s.reply(w, r, nil, s.cfg.Keys.RenameGroup(r.Context(), body.From, body.To))
 }
 
 func (s *server) setKeyEnabled(w http.ResponseWriter, r *http.Request) {

@@ -180,7 +180,7 @@ func TestKeyUsageViewsWindowsAndAggregation(t *testing.T) {
 		// 已移除的 key
 		{KeyID: "deadbeefdeadbeef", Day: "2026-12-30", Model: "m-a", Requests: 1, TotalTokens: 7, LastUsedAt: now.Add(-24 * time.Hour)},
 	}
-	views := KeyUsageViews([]string{"k1", "k2"}, rows, now)
+	views := testRing(t, "k1", "k2").Views(rows, now)
 	if len(views) != 3 {
 		t.Fatalf("应列出 2 个配置 key + 1 个已移除 key，got %d: %+v", len(views), views)
 	}
@@ -296,8 +296,17 @@ func TestNamedKeys(t *testing.T) {
 		}
 	}
 	// 加名称不改变 Key 的标识，历史用量接得上。
-	views := KeyUsageViews(keys, us.all(), time.Now())
+	views := testRing(t, keys...).Views(us.all(), time.Now())
 	if len(views) != 2 || views[0].Name != "speed" || views[0].Total.Requests != 1 || views[1].Name != "" || views[1].Total.Requests != 1 {
 		t.Fatalf("视图不符: %+v", views)
 	}
+}
+
+func testRing(t *testing.T, items ...string) *KeyRing {
+	t.Helper()
+	r, err := NewKeyRing(context.Background(), items, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
 }

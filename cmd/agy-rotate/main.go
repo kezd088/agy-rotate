@@ -295,10 +295,14 @@ func cmdServe(ctx context.Context, args []string) error {
 	if err != nil {
 		return fmt.Errorf("读取调用方 Key: %w", err)
 	}
+	models := envCSV("AGY_ROTATE_MODELS", "")
+	if len(models) == 0 {
+		models = openapi.DefaultModels
+	}
 	publicAPI := openapi.New(openapi.Config{
 		Forwarder: proxy.NewForwarder(proxyCfg),
 		Ring:      keyRing,
-		Models:    envCSV("AGY_ROTATE_MODELS", ""),
+		Models:    models,
 		Usage:     st,
 		Log:       log,
 	})
@@ -326,8 +330,9 @@ func cmdServe(ctx context.Context, args []string) error {
 				}
 				return keyRing.Views(rows, time.Now()), nil
 			},
-			Keys: keyRing,
-			Log:  log,
+			Keys:   keyRing,
+			Models: models,
+			Log:    log,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       time.Minute,

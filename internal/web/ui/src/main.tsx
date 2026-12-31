@@ -7,6 +7,7 @@ import "./fonts"
 import { AccountsPage } from "@/accounts/page"
 import { Toaster } from "@/components/kit/toaster"
 import { TooltipProvider } from "@/components/ui/tooltip"
+import { DocsPage } from "@/pages/docs"
 import { EventsPage } from "@/pages/events"
 import { KeysPage } from "@/pages/keys"
 import { MachinesPage } from "@/pages/machines"
@@ -26,6 +27,7 @@ const VIEWS = {
   accounts: AccountsPage,
   machines: MachinesPage,
   keys: KeysPage,
+  docs: DocsPage,
   events: EventsPage,
   settings: SettingsPage,
 } satisfies Record<Page, unknown>

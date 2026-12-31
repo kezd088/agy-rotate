@@ -27,6 +27,8 @@ export {
   SettingsIcon,
   /** 复制 */
   CopyIcon,
+  // 改名称、分组（agy-rotate 本地加的，KIT 图标表还没有编辑）
+  PencilIcon as EditIcon,
   /** 复制链接 */
   LinkIcon,
   /** 打开、去别的页 */

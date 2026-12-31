@@ -150,14 +150,19 @@ type RequestCount struct {
 	Errors int `json:"errors"` // Status >= 400 或 0
 }
 
-// APIKey 是看板里新建的调用方 Key，只存哈希，不存明文。
+// APIKey 是看板里新建的调用方 Key。Key 是完整内容，不进日志。
 type APIKey struct {
 	ID        string // 和 KeyUsage.KeyID 同一个标识
-	Name      string
-	Hash      string // 完整 Key 的 SHA-256
-	Masked    string // 打码后给看板展示
+	Key       string
 	Enabled   bool
 	CreatedAt time.Time
+}
+
+// KeyLabel 是一把调用方 Key 的名称和分组。
+type KeyLabel struct {
+	KeyID string
+	Name  string
+	Group string // 用 / 分上下级，例如 100xLAB/测试；空是未分组
 }
 
 // KeyUsage 是某个调用方 Key 在一天、一个模型上的用量累计。
@@ -191,7 +196,8 @@ type KeyModelUsage struct {
 // KeyUsageView 是看板展示的一个调用方 Key 的用量视图。
 type KeyUsageView struct {
 	Name       string          `json:"name,omitempty"` // 配置里写的名称；没写时为空
-	Key        string          `json:"key"`            // 打码后的 Key
+	Group      string          `json:"group"`
+	Key        string          `json:"key"` // 打码后的 Key
 	KeyID      string          `json:"keyId"`
 	Active     bool            `json:"active"`  // 现在能不能用来调用
 	Managed    bool            `json:"managed"` // 看板里新建的，能停用、删除；配置文件里的和已删除的是 false

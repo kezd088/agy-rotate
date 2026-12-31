@@ -21,6 +21,7 @@ import {
   ToolboxIcon,
   UsersIcon,
   type LucideIcon,
+  FileIcon,
 } from "@/components/kit/icons"
 import { Clip, Dot, None, Num } from "@/components/kit/values"
 import { Button } from "@/components/ui/button"
@@ -56,6 +57,7 @@ export const PAGE_ICON: Record<Page, LucideIcon> = {
   accounts: UsersIcon,
   machines: ToolboxIcon,
   keys: KeyIcon,
+  docs: FileIcon,
   events: HistoryIcon,
   settings: SettingsIcon,
 }

@@ -1,6 +1,7 @@
-import { memo, useState, type FormEvent, type ReactNode } from "react"
+import { memo, useState, type FormEvent } from "react"
 
-import { PROXY, api } from "@/api"
+import { PROXY, SITE, api } from "@/api"
+import { Block, Row } from "@/block"
 import { CommandLine } from "@/command"
 import { DownloadIcon, SettingsIcon } from "@/components/kit/icons"
 import { SaveMark, useSaves } from "@/components/kit/save-mark"
@@ -13,22 +14,6 @@ import { INSTALL } from "@/pages/machines"
 import { reloadPool, useStore } from "@/store"
 
 const MOST = 90
-
-const Block = ({ name, children }: { name: string; children: ReactNode }) => (
-  <section className="min-w-0 rounded-xl border bg-card">
-    <h2 className="flex h-10 items-center border-b px-4 text-foreground">{name}</h2>
-    <div className="flex flex-col gap-4 p-4">{children}</div>
-  </section>
-)
-/** 一项：左边名字，右边值，都是一行高 */
-const Row = ({ name, htmlFor, children }: { name: string; htmlFor?: string; children: ReactNode }) => (
-  <div className="flex h-8 items-center gap-4">
-    <label htmlFor={htmlFor} className="w-20 shrink-0 text-muted-foreground">
-      {name}
-    </label>
-    <div className="flex min-w-0 flex-1 items-center">{children}</div>
-  </div>
-)
 
 function Threshold() {
   const { pool, load } = useStore()
@@ -98,7 +83,7 @@ function Threshold() {
 export const SettingsPage = memo(function SettingsPage() {
   return (
     <>
-      <TopBar icon={SettingsIcon} name="设置与文档" />
+      <TopBar icon={SettingsIcon} name="设置" />
       <ScrollArea className="min-h-0 flex-1" data-layout-scroll>
         <div className="grid gap-4 p-page lg:grid-cols-2">
           <Block name="网关">
@@ -106,7 +91,7 @@ export const SettingsPage = memo(function SettingsPage() {
               <Threshold />
             </Row>
             <Row name="网关地址">
-              <CommandLine actionId="settings.server">{location.origin}</CommandLine>
+              <CommandLine actionId="settings.server">{SITE}</CommandLine>
             </Row>
             <Row name="安装客户端">
               <CommandLine actionId="settings.install">{INSTALL}</CommandLine>

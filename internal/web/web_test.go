@@ -692,7 +692,7 @@ func TestBulkOnlyOnAccounts(t *testing.T) {
 // TestFixedKeysNotRemovableInUI 检查 Key 的停用和删除只给网页新建的，配置里的没有这两个键。
 func TestFixedKeysNotRemovableInUI(t *testing.T) {
 	files := uiSource(t)
-	if n := strings.Count(files["pages/keys.tsx"], "k.managed\n"); n < 2 {
+	if n := strings.Count(files["pages/keys.tsx"], "k.managed"); n < 4 {
 		t.Errorf("停用、删除没有都按 managed 判断：%d 处", n)
 	}
 	wantSource(t, files, "accounts/add.tsx", "kept && Date.now() < kept.until ? kept : null")
@@ -775,4 +775,36 @@ func TestMachineTelemetryUIAndOverviewRefresh(t *testing.T) {
 		"if (wantsMachines()) loadMachines()",
 		"setInterval(refresh, POLL)",
 		`document.addEventListener("visibilitychange", refresh)`)
+}
+
+// TestDocsPage 检查接口文档写的是对外地址，不是打开看板时地址栏里的那个；支持哪些字段和后端一致。
+func TestDocsPage(t *testing.T) {
+	e := newEnv(t, func(c *Config) {
+		c.PublicURL, c.AllowedHosts, c.Models = "https://pool.example.com/", []string{testHost}, []string{"m-a", "m-b"}
+	})
+	page := e.do("GET", "/", "", false).Body.String()
+	for _, want := range []string{`data-public-url="https://pool.example.com"`, `data-models="m-a,m-b"`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("首页缺少 %s", want)
+		}
+	}
+	files := uiSource(t)
+	for name, src := range files {
+		if name != "api.ts" && strings.Contains(src, "location.origin") {
+			t.Errorf("ui/src/%s 用了地址栏里的地址，给别人用的要用 SITE、API_BASE", name)
+		}
+	}
+	src, err := os.ReadFile("../openapi/openapi.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, _ := strings.Cut(string(src), "allowed := map[string]bool{")
+	block, _, _ := strings.Cut(rest, "}")
+	fields := regexp.MustCompile(`"([a-z_]+)": true`).FindAllStringSubmatch(block, -1)
+	if len(fields) < 5 {
+		t.Fatalf("没读到后端支持的字段：%q", block)
+	}
+	for _, f := range fields {
+		wantSource(t, files, "pages/docs.tsx", `["`+f[1]+`", `)
+	}
 }

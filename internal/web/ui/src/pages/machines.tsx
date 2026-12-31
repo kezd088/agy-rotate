@@ -1,7 +1,7 @@
 import { memo, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
 
-import { api, whyOf, type Machine } from "@/api"
+import { SITE, api, whyOf, type Machine } from "@/api"
 import { CommandLine } from "@/command"
 import { copyAndTell } from "@/components/kit/copy"
 import { Drawer, DrawerHead, Line, Section } from "@/components/kit/drawer"
@@ -40,7 +40,7 @@ const labelOf = (m: Machine) => m.name || m.id
 const pathOf = (m: Machine) => `/api/admin/machines/${encodeURIComponent(m.id)}`
 
 /** 目标机器上装客户端的命令 */
-export const INSTALL = `agy-rotate client install --server ${location.origin} --token-stdin`
+export const INSTALL = `agy-rotate client install --server ${SITE} --token-stdin`
 
 const StatusTag = ({ m }: { m: Machine }) => (
   <Tag tone={m.enabled ? "success" : "neutral"} dot>

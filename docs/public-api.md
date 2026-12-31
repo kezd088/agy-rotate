@@ -9,6 +9,10 @@ agy-rotate 看板服务的 `/v1/` 提供 OpenAI 兼容模型接口，供 100xMCP
 | `AGY_ROTATE_API_KEYS` | 服务 Key，逗号分隔，每项写 `key` 或 `名称=key`（名称只在看板上显示）；调用方只带 key：`Authorization: Bearer <key>`；未配置时 `/v1/*` 返回 503 |
 | `AGY_ROTATE_MODELS` | `/v1/models` 返回的模型列表，逗号分隔；不配置时用 8 个默认 Gemini 模型 |
 
+调用方 Key 有两个来源：上面的 `AGY_ROTATE_API_KEYS`，和看板「调用方 Key」页新建的。两种都能在看板改名称、分组、复制完整 Key；停用和删除只对看板新建的有效，马上生效。看板新建的 Key 明文存在数据库里，和 refresh_token 一样靠文件权限保护。
+
+看板「接口文档」页有给调用方看的版本，地址取自 `--public-url`。
+
 服务 Key 只用于鉴权，不写日志。`/v1/` 仍经过看板原有的 Host 白名单校验。
 
 ## 接口

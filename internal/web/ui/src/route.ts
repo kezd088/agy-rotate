@@ -6,6 +6,7 @@ export const PAGES = [
   "accounts",
   "machines",
   "keys",
+  "docs",
   "events",
   "settings",
 ] as const
@@ -16,8 +17,9 @@ export const PAGE_NAME: Record<Page, string> = {
   accounts: "账号池",
   machines: "接入机器",
   keys: "调用方 Key",
+  docs: "接口文档",
   events: "事件日志",
-  settings: "设置与文档",
+  settings: "设置",
 }
 
 export const pageNow = (): Page =>

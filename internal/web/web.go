@@ -54,7 +54,8 @@ type Config struct {
 	PublicAPI    http.Handler  // 可选的 OpenAI 兼容模型接口，挂载在 /v1/
 	// KeyUsage 返回按调用方 Key 聚合的用量；为空时 /api/state 不带 keyUsage。
 	KeyUsage func(ctx context.Context) ([]model.KeyUsageView, error)
-	// Keys 管理看板里新建的调用方 Key；为空时没有这几个接口。
+	Models   []string // 对外模型接口有哪些模型，给看板的接口文档用
+	// Keys 管理调用方 Key；为空时没有这几个接口。
 	Keys KeyAdmin
 	Log  *slog.Logger
 }
@@ -192,7 +193,10 @@ func (s *server) routes() http.Handler {
 	mutate("POST /api/settings", s.setSettings)
 	mutate("POST /api/import", s.importAccounts)
 	if s.cfg.Keys != nil {
+		mux.HandleFunc("GET /api/keys", s.keySecrets)
 		mutate("POST /api/keys", s.createKey)
+		mutate("POST /api/keys/{id}/label", s.setKeyLabel)
+		mutate("POST /api/key-groups/rename", s.renameKeyGroup)
 		mutate("POST /api/keys/{id}/enabled", s.setKeyEnabled)
 		mutate("DELETE /api/keys/{id}", s.deleteKey)
 	}
@@ -276,9 +280,13 @@ func (s *server) index(w http.ResponseWriter, r *http.Request) {
 	s.renderPage(w, http.StatusOK, "index.html", struct {
 		ProxyAddr   string
 		AuthEnabled bool
+		PublicURL   string
+		Models      string
 	}{
 		ProxyAddr:   s.cfg.ProxyAddr,
 		AuthEnabled: s.cfg.AdminAuth != nil,
+		PublicURL:   strings.TrimRight(s.cfg.PublicURL, "/"),
+		Models:      strings.Join(s.cfg.Models, ","),
 	})
 }
 

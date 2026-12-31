@@ -46,6 +46,8 @@ export type KeyUsage = {
   active: boolean
   /** 这里新建的，能停用、删除；服务器配置里的和已删除的是 false */
   managed: boolean
+  /** 分组路径，用 / 分上下级；空是未分组 */
+  group: string
   createdAt?: string
   today: Counts
   week: Counts
@@ -75,8 +77,7 @@ export type Machine = {
 export type Session = { machineId: string; sessionId: string; releasedAt?: string }
 /** manual：授权完不会自己跳回来，要把页面上的授权码贴回来 */
 export type Login = { url: string; state: string; manual?: boolean }
-/** key 是完整的，只有新建这一次拿得到 */
-export type NewKey = { key: string; keyId: string; name: string }
+export type NewKey = { key: string; keyId: string }
 export type LoginResult = { done: boolean; error?: string; account?: Account }
 
 export class ApiError extends Error {
@@ -87,9 +88,14 @@ export class ApiError extends Error {
   }
 }
 
-const { authEnabled, proxyAddr } = document.body.dataset
+const { authEnabled, proxyAddr, publicUrl, models } = document.body.dataset
 /** 没启用管理员登录时，登录、退出和机器这几个接口都不存在 */
 export const AUTH = authEnabled !== "false"
+/** 对外的地址，以服务器配置为准：从别的地址打开看板时，地址栏里的那个给不了别人用 */
+export const SITE = publicUrl || location.origin
+/** 模型接口的地址，填到调用方的 base_url */
+export const API_BASE = `${SITE}/v1`
+export const MODELS = models ? models.split(",") : []
 /** 本机代理的地址，服务端写在页面上 */
 export const PROXY = `http://${proxyAddr || "<代理地址>"}`
 

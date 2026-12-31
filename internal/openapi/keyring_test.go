@@ -1,12 +1,10 @@
 package openapi
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -40,19 +38,19 @@ func TestKeyRing(t *testing.T) {
 		}
 	}
 
-	key, saved, err := ring.Create(ctx, " 测试 ")
+	saved, err := ring.Create(ctx, " 测试 ", " 甲 / 乙 ")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(key, "agy-") || len(key) != 47 || saved.Name != "测试" || saved.ID != KeyID(key) {
+	key := saved.Key
+	if !strings.HasPrefix(key, "agy-") || len(key) != 47 || saved.ID != KeyID(key) {
 		t.Fatalf("新建的 Key 不符：长度 %d %+v", len(key), saved)
 	}
 	want("新建后马上能用", key, http.StatusOK)
 	want("配置里的照常", "fixed-key-0001", http.StatusOK)
-	want("哈希不能当 Key 用", saved.Hash, http.StatusUnauthorized)
 
 	for _, bad := range []string{"", "  ", "测试", "正式站", "a\nb", strings.Repeat("长", 41)} {
-		if _, _, err := ring.Create(ctx, bad); !errors.Is(err, model.ErrInvalid) {
+		if _, err := ring.Create(ctx, bad, ""); !errors.Is(err, model.ErrInvalid) {
 			t.Errorf("名称 %q 应被拒：%v", bad, err)
 		}
 	}
@@ -88,19 +86,60 @@ func TestKeyRing(t *testing.T) {
 		t.Fatalf("视图不符：%+v", views)
 	}
 
-	db, err := os.ReadFile(path)
+	if views[0].Name != "正式站" || views[1].Name != "测试" || views[1].Group != "甲/乙" {
+		t.Fatalf("名称、分组不符：%+v", views)
+	}
+	if got := ring.Secrets(); got[fixed] != "fixed-key-0001" || got[saved.ID] != key {
+		t.Fatalf("完整 Key 取不全：%d 把", len(got))
+	}
+
+	// 改名、分组两种 Key 都行，Key 本身不变。
+	if err := ring.SetLabel(ctx, fixed, "SPEED", "甲/丙"); err != nil {
+		t.Fatal(err)
+	}
+	want("改名后", "fixed-key-0001", http.StatusOK)
+	if err := ring.SetLabel(ctx, saved.ID, "SPEED", ""); !errors.Is(err, model.ErrInvalid) {
+		t.Fatalf("改成别人的名称：%v", err)
+	}
+	if err := ring.SetLabel(ctx, "nope", "x", ""); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("不存在的 Key：%v", err)
+	}
+	for _, bad := range []string{"1/2/3/4/5", strings.Repeat("长", 21), "a\nb"} {
+		if err := ring.SetLabel(ctx, saved.ID, "测试", bad); !errors.Is(err, model.ErrInvalid) {
+			t.Errorf("分组 %q 应被拒：%v", bad, err)
+		}
+	}
+	// 上级改名，下级跟着走；名字只是开头一样的不动。
+	if _, err := ring.Create(ctx, "旁边的", "甲二"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ring.RenameGroup(ctx, "甲", "总/甲"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ring.RenameGroup(ctx, "甲", "x"); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("改不存在的分组：%v", err)
+	}
+	again, err = NewKeyRing(ctx, []string{"正式站=fixed-key-0001"}, st)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(db, []byte(key)) || !bytes.Contains(db, []byte(saved.Hash)) {
-		t.Fatal("库里应只有哈希，没有明文")
+	groups := map[string]string{}
+	for _, v := range again.Views(nil, time.Now()) {
+		groups[v.Name] = v.Group
+	}
+	if len(groups) != 3 || groups["SPEED"] != "总/甲/丙" || groups["测试"] != "总/甲/乙" || groups["旁边的"] != "甲二" {
+		t.Fatalf("重启后分组 %v", groups)
 	}
 
 	if err := ring.Delete(ctx, saved.ID); err != nil {
 		t.Fatal(err)
 	}
 	want("删除后", key, http.StatusUnauthorized)
-	if _, _, err := ring.Create(ctx, "测试"); err != nil {
+	used := ring.Views([]model.KeyUsage{{KeyID: saved.ID, Day: "2026-12-31", Model: "m", Requests: 3}}, time.Now())
+	if last := used[len(used)-1]; last.Active || last.Managed || last.Name != "测试" || last.Group != "总/甲/乙" {
+		t.Fatalf("删掉的那行认不出是谁：%+v", last)
+	}
+	if _, err := ring.Create(ctx, "测试", ""); err != nil {
 		t.Fatalf("删掉后名称应能再用：%v", err)
 	}
 }

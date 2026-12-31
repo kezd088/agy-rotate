@@ -68,9 +68,21 @@ type fakeKeys struct {
 	err   error
 }
 
-func (f *fakeKeys) Create(_ context.Context, name string) (string, model.APIKey, error) {
-	f.calls = append(f.calls, "create "+name)
-	return "agy-full-secret", model.APIKey{ID: "k1", Name: name, Hash: "hash-secret"}, f.err
+func (f *fakeKeys) Secrets() map[string]string { return map[string]string{"k1": "agy-full-secret"} }
+
+func (f *fakeKeys) Create(_ context.Context, name, group string) (model.APIKey, error) {
+	f.calls = append(f.calls, "create "+name+" "+group)
+	return model.APIKey{ID: "k1", Key: "agy-full-secret"}, f.err
+}
+
+func (f *fakeKeys) SetLabel(_ context.Context, id, name, group string) error {
+	f.calls = append(f.calls, "label "+id+" "+name+" "+group)
+	return f.err
+}
+
+func (f *fakeKeys) RenameGroup(_ context.Context, from, to string) error {
+	f.calls = append(f.calls, "group "+from+" "+to)
+	return f.err
 }
 
 func (f *fakeKeys) SetEnabled(_ context.Context, id string, enabled bool) error {
@@ -91,7 +103,9 @@ func TestKeyRoutes(t *testing.T) {
 		cfg.Log = slog.New(slog.NewTextHandler(&logs, nil))
 	})
 	routes := []struct{ method, path, body, call string }{
-		{"POST", "/api/keys", `{"name":"测试"}`, "create 测试"},
+		{"POST", "/api/keys", `{"name":"测试","group":"甲/乙"}`, "create 测试 甲/乙"},
+		{"POST", "/api/keys/k1/label", `{"name":"新名","group":"丙"}`, "label k1 新名 丙"},
+		{"POST", "/api/key-groups/rename", `{"from":"丙","to":"丁"}`, "group 丙 丁"},
 		{"POST", "/api/keys/k1/enabled", `{"enabled":false}`, "enabled k1 false"},
 		{"DELETE", "/api/keys/k1", "", "delete k1"},
 	}
@@ -106,13 +120,17 @@ func TestKeyRoutes(t *testing.T) {
 			t.Fatalf("%s %s：%d %s，调用 %v", r.method, r.path, rec.Code, rec.Body.String(), keys.calls)
 		}
 		if i == 0 {
-			if got := decode[map[string]string](t, rec); got["key"] != "agy-full-secret" || got["keyId"] != "k1" || len(got) != 3 {
+			if got := decode[map[string]string](t, rec); got["key"] != "agy-full-secret" || got["keyId"] != "k1" || len(got) != 2 {
 				t.Fatalf("新建返回 %v", got)
 			}
 			if rec.Header().Get("Cache-Control") != "no-store" {
 				t.Fatal("带完整 Key 的响应不该被缓存")
 			}
 		}
+	}
+	rec := e.do("GET", "/api/keys", "", false)
+	if got := decode[map[string]string](t, rec); got["k1"] != "agy-full-secret" || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("取完整 Key：%v，%v", got, rec.Header())
 	}
 	if strings.Contains(logs.String(), "secret") {
 		t.Fatalf("日志里有 Key：%s", logs.String())
@@ -135,7 +153,10 @@ func TestKeyRoutesNeedLogin(t *testing.T) {
 	e := newAuthedEnv(t, "test-password-1")
 	e.srv.cfg.Keys = keys
 	e.h = e.srv.routes()
-	for _, r := range [][2]string{{"POST", "/api/keys"}, {"POST", "/api/keys/k1/enabled"}, {"DELETE", "/api/keys/k1"}} {
+	if rec := doAuthReq(e, "GET", "/api/keys", nil, ""); rec.Code != http.StatusUnauthorized || strings.Contains(rec.Body.String(), "secret") {
+		t.Fatalf("未登录取完整 Key：%d", rec.Code)
+	}
+	for _, r := range [][2]string{{"POST", "/api/keys"}, {"POST", "/api/keys/k1/label"}, {"POST", "/api/key-groups/rename"}, {"POST", "/api/keys/k1/enabled"}, {"DELETE", "/api/keys/k1"}} {
 		if rec := doAuthReq(e, r[0], r[1], nil, ""); rec.Code != http.StatusUnauthorized {
 			t.Errorf("%s %s 未登录：%d", r[0], r[1], rec.Code)
 		}
