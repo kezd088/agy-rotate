@@ -689,6 +689,15 @@ func TestBulkOnlyOnAccounts(t *testing.T) {
 	}
 }
 
+// TestFixedKeysNotRemovableInUI 检查 Key 的停用和删除只给网页新建的，配置里的没有这两个键。
+func TestFixedKeysNotRemovableInUI(t *testing.T) {
+	files := uiSource(t)
+	if n := strings.Count(files["pages/keys.tsx"], "k.managed\n"); n < 2 {
+		t.Errorf("停用、删除没有都按 managed 判断：%d 处", n)
+	}
+	wantSource(t, files, "accounts/add.tsx", "kept && Date.now() < kept.until ? kept : null")
+}
+
 func TestIndexAuthEnabledFlag(t *testing.T) {
 	local := newEnv(t, nil)
 	page := local.do("GET", "/", "", false).Body.String()

@@ -75,7 +75,8 @@ func (s *server) startLogin(w http.ResponseWriter, r *http.Request) {
 // submitLoginCode 接收人从授权码页面贴回来的授权码。失败后会话还能用，可以改了重贴。
 func (s *server) submitLoginCode(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Code string `json:"code"`
+		Code string  `json:"code"`
+		Note *string `json:"note"` // 不带时沿用生成链接时填的
 	}
 	if !decodeJSON(w, r, maxBody, &body) {
 		return
@@ -94,6 +95,9 @@ func (s *server) submitLoginCode(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		writeError(w, http.StatusNotFound, "授权会话不存在、已过期或已经用过，请重新添加账号")
 		return
+	}
+	if body.Note != nil {
+		claimed.note = strings.TrimSpace(*body.Note)
 	}
 	view, status, err := s.completeLogin(r, claimed, url.Values{"code": {code}})
 	if err != nil {

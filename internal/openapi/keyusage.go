@@ -44,22 +44,36 @@ func MaskKey(key string) string {
 // KeyUsageViews 把用量累计行聚合成看板视图：先按配置顺序列出当前生效的 Key，
 // 再补上用量表里出现过、但已从配置移除的 Key。
 func KeyUsageViews(keys []string, rows []model.KeyUsage, now time.Time) []model.KeyUsageView {
-	today := now.Format("2006-01-02")
-	weekStart := now.AddDate(0, 0, -6).Format("2006-01-02")
+	return withUsage(configuredViews(keys), rows, now)
+}
 
+// configuredViews 按配置顺序列出 Key，重复的只列一次。
+func configuredViews(keys []string) []model.KeyUsageView {
 	views := make([]model.KeyUsageView, 0, len(keys))
-	index := map[string]int{}
+	seen := map[string]bool{}
 	for _, item := range keys {
 		name, key := splitNamedKey(item)
 		if key == "" {
 			continue
 		}
 		id := KeyID(key)
-		if _, ok := index[id]; ok {
+		if seen[id] {
 			continue
 		}
-		index[id] = len(views)
+		seen[id] = true
 		views = append(views, model.KeyUsageView{Name: name, Key: MaskKey(key), KeyID: id, Active: true})
+	}
+
+	return views
+}
+
+// withUsage 把用量填进 views；不在里面的 Key 有过用量，就接在后面列成已移除。
+func withUsage(views []model.KeyUsageView, rows []model.KeyUsage, now time.Time) []model.KeyUsageView {
+	today := now.Format("2006-01-02")
+	weekStart := now.AddDate(0, 0, -6).Format("2006-01-02")
+	index := make(map[string]int, len(views))
+	for i, v := range views {
+		index[v.KeyID] = i
 	}
 
 	add := func(c *model.KeyUsageCounts, r model.KeyUsage) {

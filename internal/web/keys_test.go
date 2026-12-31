@@ -1,9 +1,13 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,5 +60,90 @@ func TestStateKeyUsageErrorAndAbsent(t *testing.T) {
 	raw := decode[map[string]any](t, rec)
 	if _, ok := raw["keyUsage"]; ok {
 		t.Fatalf("未配置 KeyUsage 不应返回 keyUsage: %v", raw)
+	}
+}
+
+type fakeKeys struct {
+	calls []string
+	err   error
+}
+
+func (f *fakeKeys) Create(_ context.Context, name string) (string, model.APIKey, error) {
+	f.calls = append(f.calls, "create "+name)
+	return "agy-full-secret", model.APIKey{ID: "k1", Name: name, Hash: "hash-secret"}, f.err
+}
+
+func (f *fakeKeys) SetEnabled(_ context.Context, id string, enabled bool) error {
+	f.calls = append(f.calls, fmt.Sprintf("enabled %s %v", id, enabled))
+	return f.err
+}
+
+func (f *fakeKeys) Delete(_ context.Context, id string) error {
+	f.calls = append(f.calls, "delete "+id)
+	return f.err
+}
+
+func TestKeyRoutes(t *testing.T) {
+	keys := &fakeKeys{}
+	var logs bytes.Buffer
+	e := newEnv(t, func(cfg *Config) {
+		cfg.Keys = keys
+		cfg.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	})
+	routes := []struct{ method, path, body, call string }{
+		{"POST", "/api/keys", `{"name":"测试"}`, "create 测试"},
+		{"POST", "/api/keys/k1/enabled", `{"enabled":false}`, "enabled k1 false"},
+		{"DELETE", "/api/keys/k1", "", "delete k1"},
+	}
+	for _, r := range routes {
+		if rec := e.do(r.method, r.path, r.body, false); rec.Code != http.StatusForbidden || len(keys.calls) != 0 {
+			t.Fatalf("%s %s 没带请求头：%d，调用 %v", r.method, r.path, rec.Code, keys.calls)
+		}
+	}
+	for i, r := range routes {
+		rec := e.do(r.method, r.path, r.body, true)
+		if rec.Code != http.StatusOK || len(keys.calls) != i+1 || keys.calls[i] != r.call {
+			t.Fatalf("%s %s：%d %s，调用 %v", r.method, r.path, rec.Code, rec.Body.String(), keys.calls)
+		}
+		if i == 0 {
+			if got := decode[map[string]string](t, rec); got["key"] != "agy-full-secret" || got["keyId"] != "k1" || len(got) != 3 {
+				t.Fatalf("新建返回 %v", got)
+			}
+			if rec.Header().Get("Cache-Control") != "no-store" {
+				t.Fatal("带完整 Key 的响应不该被缓存")
+			}
+		}
+	}
+	if strings.Contains(logs.String(), "secret") {
+		t.Fatalf("日志里有 Key：%s", logs.String())
+	}
+	if rec := e.do("POST", "/api/keys/k1/enabled", `{}`, true); rec.Code != http.StatusBadRequest {
+		t.Fatalf("缺 enabled：%d", rec.Code)
+	}
+	keys.err = model.ErrNotFound
+	if rec := e.do("DELETE", "/api/keys/nope", "", true); rec.Code != http.StatusNotFound {
+		t.Fatalf("不存在的 Key：%d", rec.Code)
+	}
+	keys.err = fmt.Errorf("%w: 重名", model.ErrInvalid)
+	if rec := e.do("POST", "/api/keys", `{"name":"测试"}`, true); rec.Code != http.StatusBadRequest {
+		t.Fatalf("无效名称：%d", rec.Code)
+	}
+}
+
+func TestKeyRoutesNeedLogin(t *testing.T) {
+	keys := &fakeKeys{}
+	e := newAuthedEnv(t, "test-password-1")
+	e.srv.cfg.Keys = keys
+	e.h = e.srv.routes()
+	for _, r := range [][2]string{{"POST", "/api/keys"}, {"POST", "/api/keys/k1/enabled"}, {"DELETE", "/api/keys/k1"}} {
+		if rec := doAuthReq(e, r[0], r[1], nil, ""); rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s 未登录：%d", r[0], r[1], rec.Code)
+		}
+		if _, cookies := mustAuthLogin(t, e, "test-password-1"); doAuthReq(e, r[0], r[1], cookies, "").Code != http.StatusForbidden {
+			t.Errorf("%s %s 登录了但没带 CSRF，应拒绝", r[0], r[1])
+		}
+	}
+	if len(keys.calls) != 0 {
+		t.Fatalf("被拒的请求仍然执行了：%v", keys.calls)
 	}
 }

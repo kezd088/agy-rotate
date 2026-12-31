@@ -42,7 +42,11 @@ export type KeyUsage = {
   name: string
   key: string
   keyId: string
+  /** 现在能不能用来调用 */
   active: boolean
+  /** 这里新建的，能停用、删除；服务器配置里的和已删除的是 false */
+  managed: boolean
+  createdAt?: string
   today: Counts
   week: Counts
   total: Counts
@@ -71,6 +75,8 @@ export type Machine = {
 export type Session = { machineId: string; sessionId: string; releasedAt?: string }
 /** manual：授权完不会自己跳回来，要把页面上的授权码贴回来 */
 export type Login = { url: string; state: string; manual?: boolean }
+/** key 是完整的，只有新建这一次拿得到 */
+export type NewKey = { key: string; keyId: string; name: string }
 export type LoginResult = { done: boolean; error?: string; account?: Account }
 
 export class ApiError extends Error {

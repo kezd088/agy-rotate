@@ -54,7 +54,9 @@ type Config struct {
 	PublicAPI    http.Handler  // 可选的 OpenAI 兼容模型接口，挂载在 /v1/
 	// KeyUsage 返回按调用方 Key 聚合的用量；为空时 /api/state 不带 keyUsage。
 	KeyUsage func(ctx context.Context) ([]model.KeyUsageView, error)
-	Log      *slog.Logger
+	// Keys 管理看板里新建的调用方 Key；为空时没有这几个接口。
+	Keys KeyAdmin
+	Log  *slog.Logger
 }
 
 type server struct {
@@ -189,6 +191,11 @@ func (s *server) routes() http.Handler {
 	})
 	mutate("POST /api/settings", s.setSettings)
 	mutate("POST /api/import", s.importAccounts)
+	if s.cfg.Keys != nil {
+		mutate("POST /api/keys", s.createKey)
+		mutate("POST /api/keys/{id}/enabled", s.setKeyEnabled)
+		mutate("DELETE /api/keys/{id}", s.deleteKey)
+	}
 	mutate("POST /api/login", s.startLogin)
 	mutate("POST /api/login/{state}/code", s.submitLoginCode)
 

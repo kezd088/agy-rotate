@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -47,6 +46,7 @@ type KeyUsageStore interface {
 type Config struct {
 	Forwarder *proxy.Forwarder
 	Keys      []string      // AGY_ROTATE_API_KEYS，每项是 key 或 名称=key；为空时 /v1/* 返回 503
+	Ring      *KeyRing      // 全部能用的 Key；为空时只认 Keys
 	Models    []string      // AGY_ROTATE_MODELS；为空时用 DefaultModels
 	Usage     KeyUsageStore // 按 Key 用量统计；为空时不记
 	Log       *slog.Logger
@@ -68,22 +68,18 @@ func New(cfg Config) http.Handler {
 	if len(models) == 0 {
 		models = append([]string(nil), DefaultModels...)
 	}
-	keys := make([]string, 0, len(cfg.Keys))
-	for _, item := range cfg.Keys {
-		if _, key := splitNamedKey(item); key != "" {
-			keys = append(keys, key)
-		}
+	if cfg.Ring == nil {
+		cfg.Ring, _ = NewKeyRing(context.Background(), cfg.Keys, nil) // 没有库可读，不会出错
 	}
-	cfg.Keys = keys
 	return &handler{cfg: cfg, log: log, models: models}
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if len(h.cfg.Keys) == 0 {
+	if h.cfg.Ring.empty() {
 		writeOpenAIError(w, http.StatusServiceUnavailable, "service_unavailable", "服务未配置 API Key")
 		return
 	}
-	key, ok := h.matchKey(r)
+	keyID, ok := h.matchKey(r)
 	if !ok {
 		writeOpenAIError(w, http.StatusUnauthorized, "authentication_error", "缺少或无效的 API Key")
 		return
@@ -102,13 +98,13 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeOpenAIError(w, http.StatusMethodNotAllowed, "invalid_request_error", "只支持 POST")
 			return
 		}
-		h.chatCompletions(w, r, key)
+		h.chatCompletions(w, r, keyID)
 	default:
 		writeOpenAIError(w, http.StatusNotFound, "invalid_request_error", "接口不存在")
 	}
 }
 
-// matchKey 用常量时间比较 Bearer key 并返回命中的 Key；遍历全部 key，不因为前缀命中提前返回。
+// matchKey 取出 Bearer key，返回命中的 Key 的标识。
 func (h *handler) matchKey(r *http.Request) (string, bool) {
 	auth := strings.TrimSpace(r.Header.Get("Authorization"))
 	scheme, token, ok := strings.Cut(auth, " ")
@@ -119,16 +115,7 @@ func (h *handler) matchKey(r *http.Request) (string, bool) {
 	if token == "" {
 		return "", false
 	}
-	matched := 0
-	hit := ""
-	for _, key := range h.cfg.Keys {
-		eq := subtle.ConstantTimeCompare([]byte(token), []byte(key))
-		if eq == 1 {
-			hit = key
-		}
-		matched |= eq
-	}
-	return hit, matched == 1
+	return h.cfg.Ring.match(token)
 }
 
 func (h *handler) listModels(w http.ResponseWriter, _ *http.Request) {
@@ -182,7 +169,7 @@ func (w *statusWriter) statusCode() int {
 	return w.status
 }
 
-func (h *handler) chatCompletions(w http.ResponseWriter, r *http.Request, key string) {
+func (h *handler) chatCompletions(w http.ResponseWriter, r *http.Request, keyID string) {
 	sw := &statusWriter{ResponseWriter: w}
 	var (
 		reqModel string
@@ -191,7 +178,7 @@ func (h *handler) chatCompletions(w http.ResponseWriter, r *http.Request, key st
 	)
 	record := h.cfg.Usage != nil
 	if record {
-		defer func() { h.recordUsage(key, reqModel, cutOff || sw.statusCode() >= 400, usage) }()
+		defer func() { h.recordUsage(keyID, reqModel, cutOff || sw.statusCode() >= 400, usage) }()
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxChatBody+1))
 	if err != nil {
@@ -236,14 +223,14 @@ func (h *handler) chatCompletions(w http.ResponseWriter, r *http.Request, key st
 }
 
 // recordUsage 把一次 /v1/chat/completions 请求记到按 Key 的用量表；写库失败不拖慢请求。
-func (h *handler) recordUsage(key, reqModel string, failed bool, usage openAIUsage) {
+func (h *handler) recordUsage(keyID, reqModel string, failed bool, usage openAIUsage) {
 	// 模型名由调用方填写；清单外又失败的归为未知，免得随手写的名字各占一行。
 	if failed && !slices.Contains(h.models, reqModel) {
 		reqModel = ""
 	}
 	now := time.Now()
 	u := model.KeyUsage{
-		KeyID:            KeyID(key),
+		KeyID:            keyID,
 		Day:              now.Format("2006-01-02"),
 		Model:            reqModel,
 		Requests:         1,

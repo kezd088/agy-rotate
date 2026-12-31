@@ -337,6 +337,24 @@ func TestLoginByPastedCode(t *testing.T) {
 	}
 }
 
+// 链接一打开就生成，备注是贴授权码时才填的：带了就用新的，不带沿用原来的。
+func TestLoginCodeNote(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"code":"4/abc","note":" 后填的 "}`: "后填的",
+		`{"code":"4/abc","note":""}`:      "",
+		`{"code":"4/abc"}`:                "先填的",
+	} {
+		e := newManualEnv(t)
+		state, _ := e.startLogin(t, `{"note":"先填的"}`)
+		if rec := e.do("POST", "/api/login/"+url.PathEscape(state)+"/code", body, true); rec.Code != http.StatusOK {
+			t.Fatalf("%s：%d", body, rec.Code)
+		}
+		if e.ctl.addNote != want {
+			t.Errorf("%s：备注 %q，应为 %q", body, e.ctl.addNote, want)
+		}
+	}
+}
+
 // 本机自动回调的会话不接受贴码。
 func TestLoginCodeRejectedForAutoCallback(t *testing.T) {
 	e := newEnv(t, nil)

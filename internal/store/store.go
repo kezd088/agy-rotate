@@ -144,6 +144,14 @@ var migrations = []string{
 		last_used_at      INTEGER,
 		PRIMARY KEY (key_id, day, model)
 	) STRICT;`,
+	`CREATE TABLE api_keys (
+		id         TEXT PRIMARY KEY, -- 和 key_usage.key_id 同一个标识
+		name       TEXT NOT NULL UNIQUE,
+		key_hash   TEXT NOT NULL UNIQUE,
+		masked     TEXT NOT NULL,
+		enabled    INTEGER NOT NULL,
+		created_at INTEGER NOT NULL
+	) STRICT;`,
 }
 
 // Open 打开数据库（不存在时创建，所在目录不存在时以 0700 创建），把文件权限收紧到 0600，并执行未完成的迁移。

@@ -150,6 +150,16 @@ type RequestCount struct {
 	Errors int `json:"errors"` // Status >= 400 或 0
 }
 
+// APIKey 是看板里新建的调用方 Key，只存哈希，不存明文。
+type APIKey struct {
+	ID        string // 和 KeyUsage.KeyID 同一个标识
+	Name      string
+	Hash      string // 完整 Key 的 SHA-256
+	Masked    string // 打码后给看板展示
+	Enabled   bool
+	CreatedAt time.Time
+}
+
 // KeyUsage 是某个调用方 Key 在一天、一个模型上的用量累计。
 type KeyUsage struct {
 	KeyID            string    `json:"keyId"` // 由 Key 哈希得到，不存明文
@@ -183,7 +193,9 @@ type KeyUsageView struct {
 	Name       string          `json:"name,omitempty"` // 配置里写的名称；没写时为空
 	Key        string          `json:"key"`            // 打码后的 Key
 	KeyID      string          `json:"keyId"`
-	Active     bool            `json:"active"` // 是否还在 AGY_ROTATE_API_KEYS 里
+	Active     bool            `json:"active"`  // 现在能不能用来调用
+	Managed    bool            `json:"managed"` // 看板里新建的，能停用、删除；配置文件里的和已删除的是 false
+	CreatedAt  time.Time       `json:"createdAt,omitzero"`
 	Today      KeyUsageCounts  `json:"today"`
 	Week       KeyUsageCounts  `json:"week"` // 近 7 天，含今天
 	Total      KeyUsageCounts  `json:"total"`
