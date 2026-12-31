@@ -44,6 +44,9 @@ const (
 	defaultCheckConcurrency     = 8
 	defaultProxyRecheckInterval = 2 * time.Minute
 
+	maxAccountConcurrency = 100 // 账号自己的最大并发最多设到这么多
+	maxPriority           = 999 // 账号优先级最多设到这么多
+
 	keyThreshold = "threshold"
 )
 

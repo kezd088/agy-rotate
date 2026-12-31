@@ -207,6 +207,7 @@ func (s *server) routes() http.Handler {
 	mutate("DELETE /api/accounts/{email}", s.accountAction(ctl.RemoveAccount))
 	mutate("POST /api/accounts/{email}/enabled", s.setEnabled)
 	mutate("POST /api/accounts/{email}/proxy", s.setProxy)
+	mutate("POST /api/accounts/{email}/limits", s.setLimits)
 	mutate("POST /api/refresh-all", func(w http.ResponseWriter, r *http.Request) {
 		s.reply(w, r, nil, ctl.RefreshAll(r.Context()))
 	})
@@ -416,6 +417,21 @@ func (s *server) setProxy(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.reply(w, r, nil, s.cfg.Ctl.SetProxy(r.Context(), r.PathValue("email"), proxyURL))
+}
+
+func (s *server) setLimits(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Priority       *int `json:"priority"`
+		MaxConcurrency *int `json:"maxConcurrency"`
+	}
+	if !decodeJSON(w, r, maxBody, &body) {
+		return
+	}
+	if body.Priority == nil || body.MaxConcurrency == nil {
+		writeError(w, http.StatusBadRequest, "缺少 priority 或 maxConcurrency 字段")
+		return
+	}
+	s.reply(w, r, nil, s.cfg.Ctl.SetLimits(r.Context(), r.PathValue("email"), *body.Priority, *body.MaxConcurrency))
 }
 
 func (s *server) setSettings(w http.ResponseWriter, r *http.Request) {

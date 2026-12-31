@@ -242,7 +242,7 @@ agy-rotate shim uninstall
 | `AGY_ROTATE_BOOTSTRAP_TOKEN` | 首次机器注册 token |
 | `AGY_ROTATE_SESSION_IDLE` | 会话租约空闲时间，默认 `30m` |
 | `AGY_ROTATE_ALLOWED_TARGETS` | 允许的 Cloud Code 主机列表 |
-| `AGY_ROTATE_ACCOUNT_MAX_CONCURRENT` | 每个账号同时承接的推理请求上限，默认 `2` |
+| `AGY_ROTATE_ACCOUNT_MAX_CONCURRENT` | 每个账号同时承接的推理请求上限的全局默认值，默认 `2`；单个账号可在看板抽屉的「调度」里覆盖，还能设调度优先级（数字越小越先被选中） |
 | `AGY_ROTATE_CHECK_CONCURRENCY` | 后台额度检查的并发账号数，默认 `8` |
 | `AGY_ROTATE_UPSTREAM_PROXY` | 访问 Google 用的 HTTP 代理，默认直连，见[配置参考](docs/configuration.md#上游代理) |
 

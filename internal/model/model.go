@@ -84,25 +84,27 @@ type Quota struct {
 
 // Account 是池里的一个 Google 账号。令牌字段永远不序列化到 JSON。
 type Account struct {
-	Email         string    `json:"email"`
-	RefreshToken  string    `json:"-"`
-	AccessToken   string    `json:"-"`
-	AccessExpiry  time.Time `json:"-"`
-	Project       string    `json:"project,omitempty"`
-	TierID        string    `json:"tierId,omitempty"`
-	TierName      string    `json:"tierName,omitempty"`
-	PaidTier      string    `json:"paidTier,omitempty"`
-	Status        Status    `json:"status"`
-	StatusDetail  string    `json:"statusDetail,omitempty"`
-	ValidationURL string    `json:"validationUrl,omitempty"`
-	ProxyURL      string    `json:"-"` // 该账号出网用的代理（http(s)://[user:pass@]host:port），空表示走全局出口；永远不序列化
-	Enabled       bool      `json:"enabled"`
-	Note          string    `json:"note,omitempty"` // 备注，例如 "P20 印度"
-	Quota         *Quota    `json:"quota,omitempty"`
-	CheckedAt     time.Time `json:"checkedAt,omitzero"` // 最近一次 loadCodeAssist/额度检查的时间
-	LastUsedAt    time.Time `json:"lastUsedAt,omitzero"`
-	CreatedAt     time.Time `json:"createdAt,omitzero"`
-	UpdatedAt     time.Time `json:"updatedAt,omitzero"`
+	Email          string    `json:"email"`
+	RefreshToken   string    `json:"-"`
+	AccessToken    string    `json:"-"`
+	AccessExpiry   time.Time `json:"-"`
+	Project        string    `json:"project,omitempty"`
+	TierID         string    `json:"tierId,omitempty"`
+	TierName       string    `json:"tierName,omitempty"`
+	PaidTier       string    `json:"paidTier,omitempty"`
+	Status         Status    `json:"status"`
+	StatusDetail   string    `json:"statusDetail,omitempty"`
+	ValidationURL  string    `json:"validationUrl,omitempty"`
+	ProxyURL       string    `json:"-"` // 该账号出网用的代理（http(s)://[user:pass@]host:port），空表示走全局出口；永远不序列化
+	Enabled        bool      `json:"enabled"`
+	Note           string    `json:"note,omitempty"`            // 备注，例如 "P20 印度"
+	Priority       int       `json:"priority,omitempty"`        // 调度优先级，越小越先被选中；0 是默认
+	MaxConcurrency int       `json:"max_concurrency,omitempty"` // 账号自己的推理并发上限；0 表示用全局上限
+	Quota          *Quota    `json:"quota,omitempty"`
+	CheckedAt      time.Time `json:"checkedAt,omitzero"` // 最近一次 loadCodeAssist/额度检查的时间
+	LastUsedAt     time.Time `json:"lastUsedAt,omitzero"`
+	CreatedAt      time.Time `json:"createdAt,omitzero"`
+	UpdatedAt      time.Time `json:"updatedAt,omitzero"`
 }
 
 // Cooldown 表示某账号的某个分组在 Until 之前不参与轮换。
@@ -332,24 +334,26 @@ type Attempt struct {
 
 // AccountView 是看板上展示的一个账号（不含任何令牌）。
 type AccountView struct {
-	Email         string       `json:"email"`
-	Note          string       `json:"note,omitempty"`
-	Status        Status       `json:"status"`
-	StatusDetail  string       `json:"statusDetail,omitempty"`
-	ValidationURL string       `json:"validationUrl,omitempty"`
-	Proxy         string       `json:"proxy,omitempty"`      // 代理地址，只含协议、主机和端口，不含账号密码
-	ProxyError    string       `json:"proxyError,omitempty"` // 非空表示代理连不上，账号暂不参与轮换，恢复后自动清掉
-	Enabled       bool         `json:"enabled"`
-	TierName      string       `json:"tierName,omitempty"`
-	PaidTier      string       `json:"paidTier,omitempty"`
-	Quota         *Quota       `json:"quota,omitempty"`
-	Cooldowns     []Cooldown   `json:"cooldowns,omitempty"`  // 仍未到期的冷却
-	CurrentFor    []Group      `json:"currentFor,omitempty"` // 该账号当前承担哪些分组
-	CheckedAt     time.Time    `json:"checkedAt,omitzero"`
-	LastUsedAt    time.Time    `json:"lastUsedAt,omitzero"`
-	Requests24h   RequestCount `json:"requests24h"`
-	Inflight      int          `json:"inflight"`       // 正在承接的推理请求数（占用的并发槽）
-	MaxConcurrent int          `json:"max_concurrent"` // 单号推理并发上限
+	Email          string       `json:"email"`
+	Note           string       `json:"note,omitempty"`
+	Status         Status       `json:"status"`
+	StatusDetail   string       `json:"statusDetail,omitempty"`
+	ValidationURL  string       `json:"validationUrl,omitempty"`
+	Proxy          string       `json:"proxy,omitempty"`      // 代理地址，只含协议、主机和端口，不含账号密码
+	ProxyError     string       `json:"proxyError,omitempty"` // 非空表示代理连不上，账号暂不参与轮换，恢复后自动清掉
+	Enabled        bool         `json:"enabled"`
+	TierName       string       `json:"tierName,omitempty"`
+	PaidTier       string       `json:"paidTier,omitempty"`
+	Quota          *Quota       `json:"quota,omitempty"`
+	Cooldowns      []Cooldown   `json:"cooldowns,omitempty"`  // 仍未到期的冷却
+	CurrentFor     []Group      `json:"currentFor,omitempty"` // 该账号当前承担哪些分组
+	CheckedAt      time.Time    `json:"checkedAt,omitzero"`
+	LastUsedAt     time.Time    `json:"lastUsedAt,omitzero"`
+	Requests24h    RequestCount `json:"requests24h"`
+	Inflight       int          `json:"inflight"`        // 正在承接的推理请求数（占用的并发槽）
+	MaxConcurrent  int          `json:"max_concurrent"`  // 该账号实际生效的单号推理并发上限（账号自己的或全局的）
+	MaxConcurrency int          `json:"max_concurrency"` // 账号自己设的最大并发；0 表示跟随全局上限（编辑时回填用）
+	Priority       int          `json:"priority"`        // 调度优先级，越小越先被选中
 }
 
 // State 是看板 /api/state 的完整返回。

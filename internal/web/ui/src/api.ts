@@ -28,7 +28,12 @@ export type Account = {
   lastUsedAt?: string
   requests24h?: { total: number; errors: number }
   inflight?: number
+  /** 实际生效的单号并发上限（账号自己的，没设就是全局的） */
   max_concurrent?: number
+  /** 账号自己设的最大并发；0 是跟随全局 */
+  max_concurrency?: number
+  /** 调度优先级，越小越先被选中；默认 0 */
+  priority?: number
 }
 export type PoolEvent = {
   id: number

@@ -16,7 +16,7 @@
 | `AGY_ROTATE_BOOTSTRAP_TOKEN` | `<bootstrap-token>` | 首次机器注册 token |
 | `AGY_ROTATE_SESSION_IDLE` | `30m` | 会话租约空闲时间 |
 | `AGY_ROTATE_ALLOWED_TARGETS` | `daily-cloudcode-pa.googleapis.com` | 允许转发的主机列表 |
-| `AGY_ROTATE_ACCOUNT_MAX_CONCURRENT` | `2` | 每个账号同时承接的推理请求上限，Gemini 和 Claude/GPT 两组合计。非推理请求不计入 |
+| `AGY_ROTATE_ACCOUNT_MAX_CONCURRENT` | `2` | 每个账号同时承接的推理请求上限的全局默认值，Gemini 和 Claude/GPT 两组合计。非推理请求不计入。单个账号可在看板抽屉「调度」里设自己的上限（0 跟随全局）和调度优先级（数字越小越先被选中，默认 0） |
 | `AGY_ROTATE_CHECK_CONCURRENCY` | `8` | 后台额度检查同时进行的账号数。每个并发位相邻两次检查至少间隔 200 毫秒 |
 | `AGY_ROTATE_UPSTREAM_PROXY` | `http://host.docker.internal:7890` | 上游代理，默认直连，见[上游代理](#上游代理) |
 

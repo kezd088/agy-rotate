@@ -99,6 +99,9 @@ func (f *fakeCtl) SetProxy(ctx context.Context, email, proxyURL string) error {
 	}
 	return f.err
 }
+func (f *fakeCtl) SetLimits(ctx context.Context, email string, priority, maxConcurrency int) error {
+	return f.record(fmt.Sprintf("SetLimits %s %d %d", email, priority, maxConcurrency))
+}
 func (f *fakeCtl) Import(ctx context.Context, items []model.ImportItem) (model.ImportResult, error) {
 	f.mu.Lock()
 	f.imported = items
@@ -831,5 +834,37 @@ func TestDocsPage(t *testing.T) {
 	}
 	for _, f := range fields {
 		wantSource(t, files, "pages/docs.tsx", `["`+f[1]+`", `)
+	}
+}
+
+// POST /api/accounts/{email}/limits：两个字段都要给，大小写名不变；Ctl 校验失败按 400/404 回。
+func TestSetLimitsRoute(t *testing.T) {
+	e := newEnv(t, nil)
+	target := "/api/accounts/a%40example.com/limits"
+	for _, body := range []string{`{}`, `{"priority":1}`, `{"maxConcurrency":2}`, `{"priority":null,"maxConcurrency":0}`, `{"priority":"1","maxConcurrency":0}`} {
+		if rec := e.do("POST", target, body, true); rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s 应 400：%d %s", body, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := e.do("POST", target, `{"priority":1,"maxConcurrency":2}`, false); rec.Code != http.StatusForbidden {
+		t.Fatalf("不带 CSRF 头应 403：%d", rec.Code)
+	}
+	if len(e.ctl.Calls()) != 0 {
+		t.Fatalf("无效请求不该调 Ctl：%v", e.ctl.Calls())
+	}
+	rec := e.do("POST", target, `{"priority":2,"maxConcurrency":5}`, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("保存调度：%d %s", rec.Code, rec.Body.String())
+	}
+	if calls := e.ctl.Calls(); len(calls) != 1 || calls[0] != "SetLimits a@example.com 2 5" {
+		t.Fatalf("SetLimits 调用不对：%v", calls)
+	}
+	e.ctl.err = fmt.Errorf("%w：账号不存在", model.ErrNotFound)
+	if rec := e.do("POST", target, `{"priority":0,"maxConcurrency":0}`, true); rec.Code != http.StatusNotFound {
+		t.Fatalf("ErrNotFound 应 404：%d %s", rec.Code, rec.Body.String())
+	}
+	e.ctl.err = fmt.Errorf("%w：最大并发要在 0 到 100 之间", model.ErrInvalid)
+	if rec := e.do("POST", target, `{"priority":0,"maxConcurrency":999}`, true); rec.Code != http.StatusBadRequest {
+		t.Fatalf("ErrInvalid 应 400：%d %s", rec.Code, rec.Body.String())
 	}
 }

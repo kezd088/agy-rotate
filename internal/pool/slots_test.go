@@ -551,3 +551,71 @@ func TestRefreshAllRunsInParallel(t *testing.T) {
 		eq(t, "两个批次的最大并发", peak.Load(), int32(defaultCheckConcurrency))
 	})
 }
+
+func TestAcquireRespectsPriority(t *testing.T) {
+	slow := acct("slow@x", pro(1, 1))
+	slow.Priority = 5
+	first := acct("first@x", pro(0.5, 1))
+	first.Priority = 1
+	mid := acct("mid@x", pro(0.9, 1))
+	mid.Priority = 2
+	e := newEnv(t, []model.Account{slow, first, mid})
+	// 优先级越小越先，即使剩余额度更少；同优先级才比在途数、余量。每个号各有 2 个槽
+	var releases []func()
+	defer func() {
+		for _, release := range releases {
+			release()
+		}
+	}()
+	for i, want := range []string{"first@x", "first@x", "mid@x", "mid@x", "slow@x", "slow@x"} {
+		email, release := e.acquire(t, gem)
+		eq(t, fmt.Sprintf("第 %d 个", i+1), email, want)
+		releases = append(releases, release)
+	}
+}
+
+func TestAcquireRespectsPerAccountMaxConcurrency(t *testing.T) {
+	limited := acct("limited@x", pro(1, 1))
+	limited.MaxConcurrency = 1
+	wide := acct("wide@x", pro(0.9, 1))
+	e := newEnv(t, []model.Account{limited, wide})
+	ctx := context.Background()
+	// limited 优先级不变（0），但自己只许 1 个并发：占满后下一次必须换 wide
+	l1, release1, err := e.p.AcquireFor(ctx, "limited@x", gem)
+	if err != nil || l1.Email != "limited@x" {
+		t.Fatalf("AcquireFor limited@x = %+v, %v", l1, err)
+	}
+	defer release1()
+	if _, _, err := e.p.AcquireFor(ctx, "limited@x", gem); !errors.Is(err, model.ErrAccountBusy) {
+		t.Fatalf("账号自己的上限是 1，第 2 个应返回 ErrAccountBusy，得到 %v", err)
+	}
+	email, release := e.acquire(t, gem)
+	eq(t, "limited 满后换 wide", email, "wide@x")
+	release()
+	s, err := e.p.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byEmail := map[string]model.AccountView{}
+	for _, a := range s.Accounts {
+		byEmail[a.Email] = a
+	}
+	eq(t, "limited 生效上限", byEmail["limited@x"].MaxConcurrent, 1)
+	eq(t, "limited 自己的设置", byEmail["limited@x"].MaxConcurrency, 1)
+	eq(t, "wide 用全局上限", byEmail["wide@x"].MaxConcurrent, defaultAccountMaxConcurrent)
+	eq(t, "wide 没自己的设置", byEmail["wide@x"].MaxConcurrency, 0)
+	eq(t, "limited 在途", byEmail["limited@x"].Inflight, 1)
+
+	// 把上限改成 2 后能占 2 个并发槽
+	if err := e.p.SetLimits(ctx, "limited@x", 0, 2); err != nil {
+		t.Fatal(err)
+	}
+	l2, release2, err := e.p.AcquireFor(ctx, "limited@x", gem)
+	if err != nil || l2.Email != "limited@x" {
+		t.Fatalf("改上限后 AcquireFor = %+v, %v", l2, err)
+	}
+	defer release2()
+	if _, _, err := e.p.AcquireFor(ctx, "limited@x", gem); !errors.Is(err, model.ErrAccountBusy) {
+		t.Fatalf("上限 2 已占满应返回 ErrAccountBusy，得到 %v", err)
+	}
+}

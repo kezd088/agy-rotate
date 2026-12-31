@@ -152,8 +152,9 @@ func (p *Pool) choose(g model.Group, skip map[string]bool, commit bool, now time
 		if w != "" {
 			continue
 		}
-		if best == nil || rem > bestRem || rem == bestRem &&
-			(a.LastUsedAt.Before(best.LastUsedAt) || a.LastUsedAt.Equal(best.LastUsedAt) && a.Email < best.Email) {
+		if best == nil || a.Priority < best.Priority || a.Priority == best.Priority &&
+			(rem > bestRem || rem == bestRem &&
+				(a.LastUsedAt.Before(best.LastUsedAt) || a.LastUsedAt.Equal(best.LastUsedAt) && a.Email < best.Email)) {
 			best, bestRem = a, rem
 		}
 	}

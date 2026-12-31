@@ -159,6 +159,7 @@ func (p *Pool) takeSlot(ctx context.Context, group model.Group, skip map[string]
 // candidate 是一个有空槽的可用账号，before 定义挑选顺序。
 type candidate struct {
 	email    string
+	priority int  // 越小越先
 	low      bool // 剩余额度不高于阈值，只在没有更好的空闲账号时使用
 	load     int
 	rem      float64
@@ -171,7 +172,8 @@ func (c candidate) before(o candidate) bool {
 		return o.low
 	}
 	return cmp.Or(
-		cmp.Compare(c.load, o.load), // 各账号上限相同，比较在途数等于比较占用比例
+		cmp.Compare(c.priority, o.priority),
+		cmp.Compare(c.load, o.load), // 各账号上限相同时，比较在途数等于比较占用比例；设了不同上限也只看绝对数
 		cmp.Compare(o.rem, c.rem),
 		c.lastUsed.Compare(o.lastUsed),
 		cmp.Compare(c.seq, o.seq),
@@ -184,7 +186,7 @@ func (p *Pool) idlest(g model.Group, skip map[string]bool, now time.Time) (email
 	var best candidate
 	for _, a := range p.accounts {
 		l := p.loads[a.Email]
-		c := candidate{email: a.Email, seq: l.seq}
+		c := candidate{email: a.Email, priority: a.Priority, seq: l.seq}
 		if g == "" {
 			// 非推理请求不消耗分组额度，不看额度和冷却
 			if p.blocked(a.Email, skip) != "" {
@@ -211,7 +213,15 @@ func (p *Pool) idlest(g model.Group, skip map[string]bool, now time.Time) (email
 
 // full 表示账号的推理并发已到上限；非推理请求不受限。调用方持有 p.mu。
 func (p *Pool) full(email string, g model.Group) bool {
-	return g != "" && p.loads[email].infer >= p.cfg.AccountMaxConcurrent
+	return g != "" && p.loads[email].infer >= p.limitOf(email)
+}
+
+// limitOf 返回账号实际生效的推理并发上限：账号自己设了就用自己的，否则用全局默认。调用方持有 p.mu。
+func (p *Pool) limitOf(email string) int {
+	if a := p.accounts[email]; a != nil && a.MaxConcurrency > 0 {
+		return a.MaxConcurrency
+	}
+	return p.cfg.AccountMaxConcurrent
 }
 
 // occupy 占用一个槽，调用方持有 p.mu 并已确认没有满槽。

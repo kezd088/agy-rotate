@@ -52,19 +52,21 @@ func sampleAccount(email string) model.Account {
 	cst := time.FixedZone("CST", 8*3600)
 	base := time.Date(2026, 12, 20, 18, 30, 15, 123456789, cst)
 	return model.Account{
-		Email:         email,
-		RefreshToken:  "1//refresh-" + email,
-		AccessToken:   "ya29.access-" + email,
-		AccessExpiry:  base.Add(time.Hour),
-		Project:       "proj-123",
-		TierID:        "g1-pro-tier",
-		TierName:      "Gemini Code Assist Pro",
-		PaidTier:      "Google AI Pro",
-		Status:        model.StatusValidationRequired,
-		StatusDetail:  "需要验证",
-		ValidationURL: "https://accounts.google.com/verify",
-		Enabled:       true,
-		Note:          "P20 印度",
+		Email:          email,
+		RefreshToken:   "1//refresh-" + email,
+		AccessToken:    "ya29.access-" + email,
+		AccessExpiry:   base.Add(time.Hour),
+		Project:        "proj-123",
+		TierID:         "g1-pro-tier",
+		TierName:       "Gemini Code Assist Pro",
+		PaidTier:       "Google AI Pro",
+		Status:         model.StatusValidationRequired,
+		StatusDetail:   "需要验证",
+		ValidationURL:  "https://accounts.google.com/verify",
+		Enabled:        true,
+		Note:           "P20 印度",
+		Priority:       3,
+		MaxConcurrency: 5,
 		Quota: &model.Quota{FetchedAt: base, Groups: []model.GroupQuota{
 			{Group: model.GroupGemini, DisplayName: "Gemini Models", Buckets: []model.Bucket{
 				{BucketID: "gemini-weekly", Window: "weekly", Remaining: 0.99943167, ResetTime: base.Add(72 * time.Hour)},
@@ -599,7 +601,7 @@ func TestCallTotalsAndHours(t *testing.T) {
 	}
 }
 
-// 旧版数据库（user_version=5，没有 proxy_url 列）打开后自动迁移，原账号和设置都在，代理默认为空。
+// 旧版数据库（user_version=5，没有 proxy_url、priority、max_concurrency 列）打开后自动迁移，原账号和设置都在，代理和调度字段默认为空。
 func TestMigrationAddsProxyColumnKeepsOldAccounts(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "old.db")
 	db, err := sql.Open("sqlite", "file:"+path)
@@ -639,19 +641,21 @@ func TestMigrationAddsProxyColumnKeepsOldAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("迁移后原账号不见了：%v", err)
 	}
-	if a.ProxyURL != "" || a.RefreshToken != "rt-old" || a.Note != "旧号" || !a.Enabled || a.Status != model.StatusActive {
+	if a.ProxyURL != "" || a.Priority != 0 || a.MaxConcurrency != 0 || a.RefreshToken != "rt-old" || a.Note != "旧号" || !a.Enabled || a.Status != model.StatusActive {
 		t.Fatalf("迁移后账号内容不对：%+v", a)
 	}
 	if got, _ := s.GetSetting(ctx, "current.gemini"); got != "old@example.com" {
 		t.Fatalf("迁移后设置丢了：%q", got)
 	}
 
-	// 代理地址能写进去、读回来。
+	// 代理地址、优先级、最大并发能写进去、读回来。
 	a.ProxyURL = "http://u:p@127.0.0.1:18080"
+	a.Priority = 2
+	a.MaxConcurrency = 4
 	if err := s.UpsertAccount(ctx, a); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := s.GetAccount(ctx, "old@example.com"); err != nil || got.ProxyURL != a.ProxyURL {
-		t.Fatalf("代理地址往返失败：%q err %v", got.ProxyURL, err)
+	if got, err := s.GetAccount(ctx, "old@example.com"); err != nil || got.ProxyURL != a.ProxyURL || got.Priority != 2 || got.MaxConcurrency != 4 {
+		t.Fatalf("代理/调度字段往返失败：%+v err %v", got, err)
 	}
 }

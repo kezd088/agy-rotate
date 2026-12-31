@@ -93,7 +93,7 @@ func (p *Pool) view(a *model.Account, counts map[string]model.RequestCount, now 
 		Email: a.Email, Note: a.Note, Status: a.Status, StatusDetail: a.StatusDetail,
 		ValidationURL: a.ValidationURL, Enabled: a.Enabled, TierName: a.TierName, PaidTier: a.PaidTier,
 		Quota: a.Quota, CheckedAt: a.CheckedAt, LastUsedAt: a.LastUsedAt, Requests24h: counts[a.Email],
-		Inflight: p.loads[a.Email].infer, MaxConcurrent: p.cfg.AccountMaxConcurrent,
+		Inflight: p.loads[a.Email].infer, MaxConcurrent: p.limitOf(a.Email), MaxConcurrency: a.MaxConcurrency, Priority: a.Priority,
 		Proxy: model.ProxyLabel(a.ProxyURL), ProxyError: p.proxyErrs[a.Email],
 	}
 	for _, g := range model.Groups {
@@ -516,6 +516,33 @@ func (p *Pool) SetProxy(ctx context.Context, email, proxyURL string) error {
 		detail += "（已清除代理故障标记）"
 	}
 	p.addEvent(model.EventAccount, email, "", detail)
+	return nil
+}
+
+// SetLimits 设置账号的调度优先级和最大并发：优先级越小越先被选中；
+// 最大并发 0 表示沿用全局上限。超出允许范围返回 ErrInvalid，不改任何字段。
+func (p *Pool) SetLimits(ctx context.Context, email string, priority, maxConcurrency int) error {
+	if priority < 0 || priority > maxPriority {
+		return fmt.Errorf("%w：优先级要在 0 到 %d 之间", model.ErrInvalid, maxPriority)
+	}
+	if maxConcurrency < 0 || maxConcurrency > maxAccountConcurrency {
+		return fmt.Errorf("%w：最大并发要在 0 到 %d 之间（0 表示跟随全局）", model.ErrInvalid, maxAccountConcurrency)
+	}
+	var changed bool
+	if err := p.update(email, func(a *model.Account) {
+		changed = a.Priority != priority || a.MaxConcurrency != maxConcurrency
+		a.Priority, a.MaxConcurrency = priority, maxConcurrency
+	}); err != nil {
+		return err
+	}
+	if changed {
+		concurrency := "跟随全局"
+		if maxConcurrency > 0 {
+			concurrency = fmt.Sprintf("最多 %d 个", maxConcurrency)
+		}
+		p.addEvent(model.EventAccount, email, "",
+			fmt.Sprintf("账号 %s 的调度设为：优先级 %d，最大并发%s", email, priority, concurrency))
+	}
 	return nil
 }
 
