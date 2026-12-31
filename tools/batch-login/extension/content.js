@@ -129,9 +129,10 @@
   function findConsentButton() {
     const txt = bodyText();
     const onOauth = /(\/o\/oauth2\/|\/signin\/oauth|oauthchooseaccount|\/consent)/.test(location.pathname + location.href);
-    if (!CONSENT_TEXT_RE.test(txt) && !(onOauth && /allow|continue|允许|继续|同意|授权/i.test(txt))) return null;
+    if (!CONSENT_TEXT_RE.test(txt) && !(onOauth && /allow|continue|sign in|允许|继续|同意|授权|登录/i.test(txt))) return null;
+    // Google 新授权页（/signin/oauth/v3/...）的同意按钮叫「Sign in」或「Continue」/「允许」
     return Array.from(document.querySelectorAll('button, [role="button"], input[type=submit]')).find(
-      (b) => /^(allow|continue|允许|继续|同意|授权)$/i.test((b.textContent || b.value || '').trim()) && isVisible(b) && !b.disabled,
+      (b) => /^(allow|continue|sign in|允许|继续|同意|授权|登录)$/i.test((b.textContent || b.value || '').trim()) && isVisible(b) && !b.disabled,
     ) || null;
   }
 
@@ -284,6 +285,12 @@
             sendEvent('filled_email');
             await clickNext('#identifierNext');
           }
+        });
+      }
+      // Google 有时按 login_hint 把邮箱预填在框里：只点下一步，不改内容也不覆盖成别的号
+      if (emailIn.value.trim().toLowerCase() === String(job.email || '').trim().toLowerCase()) {
+        return void step('emailnext', async () => {
+          if (await clickNext('#identifierNext')) sendEvent('email_prefilled');
         });
       }
       return;

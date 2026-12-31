@@ -373,3 +373,124 @@ test('扩展驱动：passkey 注册提示页点「Not now」继续，不误点�
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// 正式 OAuth 带 login_hint 时，Google 会把邮箱预填在 identifier 框里，只剩点「下一步」。
+function startPrefilledPages() {
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const html = (body) => {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(body);
+    };
+    if (url.pathname === '/warmup/loginpre') {
+      return html(`<!doctype html><html><body>
+        <input id="identifierId" type="email" value="${EMAIL}">
+        <button id="identifierNext" type="button">Next</button>
+        <script>
+          document.getElementById('identifierNext').onclick=()=>{location.href='/warmup/pass'};
+        </script></body></html>`);
+    }
+    if (url.pathname === '/warmup/pass') {
+      return html(`<!doctype html><html><body>
+        <input type="password" id="Passwd" name="Passwd">
+        <button id="passwordNext" type="button">Next</button>
+        <script>
+          document.getElementById('passwordNext').onclick=()=>{if(document.getElementById('Passwd').value===${JSON.stringify(PASSWORD)})location.href='/warmup/done'};
+        </script></body></html>`);
+    }
+    if (url.pathname === '/warmup/done') return html('<!doctype html><html><body><h1>My Account</h1></body></html>');
+    res.writeHead(404);
+    res.end();
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
+}
+
+test('扩展驱动：identifier 页邮箱已预填时点下一步继续 → warmup_ok', { skip: !findChrome() && '本机没有 Google Chrome' }, async () => {
+  const server = await startPrefilledPages();
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const dir = tempDir();
+  const logs = [];
+  try {
+    const profileDir = path.join(dir, 'profiles', sha16(EMAIL));
+    const res = await extensionBrowserFlow({
+      url: '',
+      warmup: true,
+      warmupUrl: base + '/warmup/loginpre',
+      warmupSuccessRe: /\/warmup\/done$/,
+      email: EMAIL,
+      password: PASSWORD,
+      profileDir,
+      humanTimeoutMs: 5000,
+      accountTimeoutMs: 30000,
+      log: (_level, _email, msg) => logs.push(msg),
+    });
+    assert.equal(res.status, 'warmup_ok', JSON.stringify(res) + ' ' + logs.join(' | '));
+    assert.ok(logs.some((l) => l.includes('邮箱已预填')), logs.join(' | '));
+    assert.ok(!logs.some((l) => l.includes('已填写邮箱')), '不应重复填写预填的邮箱: ' + logs.join(' | '));
+  } finally {
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// 正式 OAuth 授权页：Google 新版「这是你下载的应用吗」页只有 Cancel 和 Sign in 两个按钮
+function startOauthConsentPages() {
+  const seen = { signedIn: 0, cancelled: 0 };
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const html = (body) => {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(body);
+    };
+    if (url.pathname === '/warmup/signin/oauth/v3/firstparty/nativeapp') {
+      return html(`<!doctype html><html><body>
+        <h1>Make sure that you downloaded this app from Google</h1>
+        <p>Sign in to Google Antigravity</p>
+        <button type="button" id="cancel">Cancel</button>
+        <button type="button" id="signin">Sign in</button>
+        <script>
+          document.getElementById('cancel').onclick=()=>{fetch('/warmup/ping?cancelled=1')};
+          document.getElementById('signin').onclick=async()=>{await fetch('/warmup/ping?signedin=1');location.href='/warmup/done'};
+        </script></body></html>`);
+    }
+    if (url.pathname === '/warmup/ping') {
+      if (url.searchParams.get('signedin')) seen.signedIn += 1;
+      else seen.cancelled += 1;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end('{"ok":true}');
+    }
+    if (url.pathname === '/warmup/done') return html('<!doctype html><html><body><h1>My Account</h1></body></html>');
+    res.writeHead(404);
+    res.end();
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(Object.assign(server, { seen }))));
+}
+
+test('扩展驱动：OAuth 新版授权页点「Sign in」继续 → warmup_ok', { skip: !findChrome() && '本机没有 Google Chrome' }, async () => {
+  const server = await startOauthConsentPages();
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const dir = tempDir();
+  const logs = [];
+  try {
+    const profileDir = path.join(dir, 'profiles', sha16(EMAIL));
+    const res = await extensionBrowserFlow({
+      url: '',
+      warmup: true,
+      warmupUrl: base + '/warmup/signin/oauth/v3/firstparty/nativeapp',
+      warmupSuccessRe: /\/warmup\/done$/,
+      email: EMAIL,
+      password: PASSWORD,
+      profileDir,
+      humanTimeoutMs: 5000,
+      accountTimeoutMs: 30000,
+      log: (_level, _email, msg) => logs.push(msg),
+    });
+    assert.equal(res.status, 'warmup_ok', JSON.stringify(res) + ' ' + logs.join(' | '));
+    assert.equal(server.seen.signedIn, 1);
+    assert.equal(server.seen.cancelled, 0);
+    assert.ok(logs.some((l) => l.includes('已点击授权同意')), logs.join(' | '));
+  } finally {
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

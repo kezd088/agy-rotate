@@ -328,6 +328,7 @@ export async function extensionBrowserFlow(opts) {
           continue;
         }
         if (type === 'filled_email') log('browser', email, '已填写邮箱');
+        else if (type === 'email_prefilled') log('browser', email, '邮箱已预填，已点下一步');
         else if (type === 'filled_password') log('browser', email, '已填写密码');
         else if (type === 'consent_clicked') log('browser', email, '已点击授权同意');
         else if (type === 'chooser_clicked') log('browser', email, '已选择账号');
