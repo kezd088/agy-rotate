@@ -166,6 +166,9 @@ func (c *call) run(w http.ResponseWriter) {
 			}
 			return
 		}
+		if t, ok := ctx.Value(traceKey{}).(*Trace); ok {
+			t.Email, t.Tries = lease.Email, try
+		}
 		if !c.attempt(ctx, w, lease, release, try) {
 			return
 		}

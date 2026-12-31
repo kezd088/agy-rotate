@@ -74,6 +74,7 @@ async function readPool() {
       pool: {
         ...got,
         current: got.current ?? {},
+        lastUsed: got.lastUsed ?? {},
         accounts: reuse(was?.accounts ?? [], got.accounts ?? [], (a) => a.email),
         events: reuse(was?.events ?? [], got.events ?? [], (e) => e.id),
         keyUsage: reuse(was?.keyUsage ?? [], got.keyUsage ?? [], (k) => k.keyId),

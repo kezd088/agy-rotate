@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react"
 
 import { toast } from "sonner"
 
-import { api, whyOf, type Counts, type KeyUsage } from "@/api"
+import { api, whyOf, type Call, type Counts, type KeyUsage } from "@/api"
 import { copyAndTell } from "@/components/kit/copy"
 import { Drawer, DrawerHead, KeyNums, Line, Section, SmallTable } from "@/components/kit/drawer"
 import { FormDialog } from "@/components/kit/form-dialog"
@@ -34,6 +34,7 @@ import {
   Bone,
   Clip,
   Dot,
+  Failed,
   Figure,
   HELD,
   Hint,
@@ -311,6 +312,52 @@ async function moveTo(who: KeyUsage[], group: string) {
   )
 }
 
+/** 近 7 天每次出错的时间、模型和原因；换一把 Key 就重新取 */
+function Errors({ of, now }: { of: KeyUsage; now: number }) {
+  const [calls, setCalls] = useState<Call[] | null>(null)
+  const [why, setWhy] = useState<string | null>(null)
+  const [turn, setTurn] = useState(0)
+  useEffect(() => {
+    let gone = false
+    api<Call[]>("GET", `/api/calls?failed=1&key=${encodeURIComponent(of.keyId)}`).then(
+      (got) => {
+        if (gone) return
+        setCalls(got)
+        setWhy(null)
+      },
+      (error) => !gone && setWhy(whyOf(error))
+    )
+    return () => {
+      gone = true
+    }
+    // 又多了错误就重取
+  }, [of.keyId, of.week.errors, turn])
+  if (why && !calls) return <Failed say why={why} onRetry={() => setTurn((n) => n + 1)} actionId="key-errors" />
+  // 开始记原因之前出的错，只有次数
+  const untold = calls ? of.week.errors - calls.length : 0
+  return (
+    <>
+      {(!calls || calls.length > 0) && (
+        <SmallTable
+          unit="次"
+          actionId="key-errors"
+          loading={calls ? undefined : Math.min(of.week.errors, 5)}
+          rows={calls ?? []}
+          rowId={(c) => String(c.id)}
+          columns={[
+            { id: "why", name: "原因", ch: 22, cell: (c) => <Clip>{`${c.status === 200 ? "" : `${c.status} `}${c.error || "没有说明"}`}</Clip> },
+            { id: "model", name: "模型", ch: 12, sort: (c) => c.model, cell: (c) => (c.model ? <Clip>{c.model}</Clip> : <None />) },
+            { id: "time", name: "时间", ch: 5, sort: (c) => Date.parse(c.time), cell: (c) => <Ago at={Date.parse(c.time)} now={Math.max(now, Date.parse(c.time))} /> },
+          ]}
+        />
+      )}
+      {untold > 0 && calls!.length < 500 && (
+        <p className="text-muted-foreground">{`${calls!.length ? "另有 " : ""}${count(untold)} 次当时没记原因`}</p>
+      )}
+    </>
+  )
+}
+
 export const KeysPage = memo(function KeysPage() {
   const { pool, load } = useStore()
   const now = useNow()
@@ -568,6 +615,11 @@ export const KeysPage = memo(function KeysPage() {
               >
                 <StatusTag k={k} />
               </DrawerHead>
+              {k.week.errors > 0 && (
+                <Section name="近 7 天错误">
+                  <Errors key={k.keyId} of={k} now={now} />
+                </Section>
+              )}
               {PERIODS.map(({ id, name }) => (
                 <Section key={id} name={name}>
                   <KeyNums

@@ -175,6 +175,24 @@ func (s *fakeStore) ListKeyUsage(_ context.Context) ([]model.KeyUsage, error) {
 	return append([]model.KeyUsage(nil), s.keyUsage...), nil
 }
 
+func (s *fakeStore) AddCall(context.Context, model.Call) error { return nil }
+
+func (s *fakeStore) ListCalls(context.Context, model.CallFilter) ([]model.Call, error) {
+	return nil, nil
+}
+
+func (s *fakeStore) LastUses(context.Context) (map[model.Group]model.LastUse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[model.Group]model.LastUse{}
+	for _, r := range s.requests {
+		if r.Group != "" && r.Status >= 200 && r.Status < 300 {
+			out[r.Group] = model.LastUse{Email: r.Email, Time: r.Time}
+		}
+	}
+	return out, nil
+}
+
 func (s *fakeStore) RequestCounts(_ context.Context, since time.Time) (map[string]model.RequestCount, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

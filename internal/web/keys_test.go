@@ -185,3 +185,19 @@ func TestKeyRoutesNeedLogin(t *testing.T) {
 		t.Fatalf("被拒的请求仍然执行了：%v", keys.calls)
 	}
 }
+
+func TestListCalls(t *testing.T) {
+	var got model.CallFilter
+	e := newEnv(t, func(cfg *Config) {
+		cfg.Calls = func(_ context.Context, f model.CallFilter) ([]model.Call, error) {
+			got = f
+			return []model.Call{{ID: 1, KeyID: "k1", Failed: true, Status: 403, Error: "没有权限"}}, nil
+		}
+	})
+	if rec := e.do("GET", "/api/calls?key=k1&failed=1", "", false); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "没有权限") {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if got.KeyID != "k1" || !got.Failed || got.Limit != maxCalls || time.Since(got.Since) > 7*24*time.Hour || time.Since(got.Since) < 6*24*time.Hour {
+		t.Fatalf("条件 %+v", got)
+	}
+}

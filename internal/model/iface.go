@@ -30,13 +30,19 @@ type Store interface {
 	AddRequest(ctx context.Context, r RequestLog) error
 	// RequestCounts 统计 since 之后每个账号的请求数，key 为 Email。
 	RequestCounts(ctx context.Context, since time.Time) (map[string]RequestCount, error)
-	// Prune 删除 before 之前的请求记录和事件。
+	// LastUses 返回每个分组最近一次成功的请求用的账号。
+	LastUses(ctx context.Context) (map[Group]LastUse, error)
+	// Prune 删除 before 之前的请求记录、调用记录和事件。
 	Prune(ctx context.Context, before time.Time) error
 
 	// AddKeyUsage 把一个 Key 的用量增量累加到对应 (KeyID, Day, Model) 行。
 	AddKeyUsage(ctx context.Context, u KeyUsage) error
 	// ListKeyUsage 返回全部 Key 用量累计行。
 	ListKeyUsage(ctx context.Context) ([]KeyUsage, error)
+	// AddCall 忽略 c.ID。
+	AddCall(ctx context.Context, c Call) error
+	// ListCalls 按时间倒序返回符合条件的调用。
+	ListCalls(ctx context.Context, f CallFilter) ([]Call, error)
 
 	// GetSetting 不存在时返回 ""、nil。
 	GetSetting(ctx context.Context, key string) (string, error)

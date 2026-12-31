@@ -209,6 +209,39 @@ type KeyUsageView struct {
 	Models     []KeyModelUsage `json:"models"`
 }
 
+// Call 是调用方用 Key 发来的一次对话请求，中间换过几个号也只算一条。不存提问和回答。
+type Call struct {
+	ID               int64     `json:"id"`
+	Time             time.Time `json:"time"` // 请求到达的时间
+	KeyID            string    `json:"keyId"`
+	Model            string    `json:"model"`           // 调用方写的模型名；没读到时为空
+	Email            string    `json:"email,omitempty"` // 最后用的账号；还没选到号就失败时为空
+	Status           int       `json:"status"`          // 回给调用方的 HTTP 状态
+	Failed           bool      `json:"failed"`          // 和 KeyUsage.Errors 同一个口径
+	DurationMS       int64     `json:"durationMs"`
+	FirstMS          int64     `json:"firstMs"` // 多久开始有内容；没有内容时为 0
+	Tries            int       `json:"tries"`   // 用了几次账号
+	Stream           bool      `json:"stream"`
+	PromptTokens     int       `json:"promptTokens"`
+	CompletionTokens int       `json:"completionTokens"`
+	TotalTokens      int       `json:"totalTokens"`
+	Error            string    `json:"error,omitempty"` // 失败的原因，令牌和邮箱已去掉
+}
+
+// CallFilter 是查 Call 的条件，零值的那几项不限。
+type CallFilter struct {
+	KeyID  string
+	Failed bool // 只要失败的
+	Since  time.Time
+	Limit  int
+}
+
+// LastUse 是某个分组最近一次成功的请求用的账号。
+type LastUse struct {
+	Email string    `json:"email"`
+	Time  time.Time `json:"time"`
+}
+
 // OAuthToken 是授权码换取或刷新得到的令牌。
 type OAuthToken struct {
 	AccessToken  string
@@ -304,6 +337,9 @@ type State struct {
 	Current   map[Group]string `json:"current"`   // 每个分组当前使用的账号
 	Accounts  []AccountView    `json:"accounts"`  // 顺序：active 在前，其次按 Note、Email
 	Events    []Event          `json:"events"`    // 最近 50 条，新的在前
+
+	// LastUsed 是每个分组最近一次成功用的账号。按空闲程度选号时没有固定的当前账号，看这个
+	LastUsed map[Group]LastUse `json:"lastUsed"`
 }
 
 // ErrNotFound 表示账号不存在。

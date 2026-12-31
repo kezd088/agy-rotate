@@ -151,7 +151,9 @@ function Current({ pool, load, now }: { pool: PoolState | null; load: Load; now:
     <Block icon={RouteIcon} name="当前路由">
       <div className="flex flex-col p-2">
         {GROUPS.map((group) => {
-          const email = pool?.current[group.id]
+          // 选号看谁最空，没有固定的当前账号，放最近一次成功用的那个
+          const last = pool?.lastUsed[group.id]
+          const email = last?.email
           const account = pool?.accounts.find((a) => a.email === email)
           return (
             <div key={group.id} className="flex flex-col not-first:mt-2 not-first:border-t not-first:pt-2">
@@ -168,14 +170,16 @@ function Current({ pool, load, now }: { pool: PoolState | null; load: Load; now:
                     <>
                       <Face seed={account.email} />
                       <Clip>{labelOf(account)}</Clip>
-                      {account.note && (
-                        <Clip className="shrink-[4] text-muted-foreground">{account.email}</Clip>
-                      )}
                     </>
                   ) : email ? (
                     <Clip>{email}</Clip>
                   ) : (
                     <None is={!pool && load === "loading" ? "loading" : "none"} />
+                  )}
+                  {last && (
+                    <span className="shrink-0 text-muted-foreground">
+                      <Ago at={Date.parse(last.time)} now={Math.max(now, Date.parse(last.time))} />
+                    </span>
                   )}
                 </span>
               </button>

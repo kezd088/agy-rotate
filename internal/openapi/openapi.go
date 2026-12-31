@@ -40,6 +40,8 @@ var DefaultModels = []string{
 // KeyUsageStore 记录按调用方 Key 的用量；为空时不记录。
 type KeyUsageStore interface {
 	AddKeyUsage(ctx context.Context, u model.KeyUsage) error
+	// AddCall 记下这一次调用，不含提问和回答。
+	AddCall(ctx context.Context, c model.Call) error
 }
 
 // Config 是 OpenAI 兼容接口的配置。
@@ -139,10 +141,12 @@ type chatMessage struct {
 	Text string
 }
 
-// statusWriter 记录写出的状态码，供用量统计判断成功还是错误。
+// statusWriter 记录写出的状态码、什么时候开始有内容、回给调用方的错误，供用量统计和调用记录用。
 type statusWriter struct {
 	http.ResponseWriter
 	status int
+	first  time.Time
+	why    string
 }
 
 func (w *statusWriter) WriteHeader(code int) {
@@ -155,6 +159,9 @@ func (w *statusWriter) WriteHeader(code int) {
 func (w *statusWriter) Write(p []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
+	}
+	if w.first.IsZero() {
+		w.first = time.Now()
 	}
 	return w.ResponseWriter.Write(p)
 }
@@ -173,12 +180,35 @@ func (h *handler) chatCompletions(w http.ResponseWriter, r *http.Request, keyID 
 	sw := &statusWriter{ResponseWriter: w}
 	var (
 		reqModel string
+		stream   bool
 		usage    openAIUsage
 		cutOff   bool
+		trace    proxy.Trace
 	)
-	record := h.cfg.Usage != nil
-	if record {
-		defer func() { h.recordUsage(keyID, reqModel, cutOff || sw.statusCode() >= 400, usage) }()
+	start := time.Now()
+	if h.cfg.Usage != nil {
+		defer func() {
+			failed := cutOff || sw.statusCode() >= 400
+			c := model.Call{
+				Time: start, KeyID: keyID, Model: clip(reqModel, 80), Email: trace.Email, Tries: trace.Tries, Stream: stream,
+				Status: sw.statusCode(), Failed: failed, DurationMS: time.Since(start).Milliseconds(),
+				PromptTokens: usage.PromptTokens, CompletionTokens: usage.CompletionTokens, TotalTokens: usage.TotalTokens,
+			}
+			if !failed && !sw.first.IsZero() {
+				c.FirstMS = sw.first.Sub(start).Milliseconds()
+			}
+			if failed {
+				switch {
+				case r.Context().Err() != nil:
+					c.Error = "调用方中途断开"
+				case cutOff:
+					c.Error = "上游没说完就断了"
+				default:
+					c.Error = clip(sw.why, 500)
+				}
+			}
+			h.recordUsage(keyID, reqModel, failed, usage, c)
+		}()
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxChatBody+1))
 	if err != nil {
@@ -194,7 +224,7 @@ func (h *handler) chatCompletions(w http.ResponseWriter, r *http.Request, keyID 
 		writeOpenAIError(sw, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
-	reqModel = req.Model
+	reqModel, stream = req.Model, req.Stream
 	if h.cfg.Forwarder == nil {
 		writeOpenAIError(sw, http.StatusServiceUnavailable, "service_unavailable", "转发器未配置")
 		return
@@ -203,7 +233,7 @@ func (h *handler) chatCompletions(w http.ResponseWriter, r *http.Request, keyID 
 	if req.Stream {
 		path = "/v1internal:streamGenerateContent?alt=sse"
 	}
-	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, path, bytes.NewReader(req.Cloud))
+	upReq, err := http.NewRequestWithContext(proxy.WithTrace(r.Context(), &trace), http.MethodPost, path, bytes.NewReader(req.Cloud))
 	if err != nil {
 		writeOpenAIError(sw, http.StatusInternalServerError, "internal_error", "构造上游请求失败")
 		return
@@ -222,8 +252,16 @@ func (h *handler) chatCompletions(w http.ResponseWriter, r *http.Request, keyID 
 	}
 }
 
-// recordUsage 把一次 /v1/chat/completions 请求记到按 Key 的用量表；写库失败不拖慢请求。
-func (h *handler) recordUsage(keyID, reqModel string, failed bool, usage openAIUsage) {
+// clip 截到最多 n 个字。
+func clip(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
+}
+
+// recordUsage 把一次 /v1/chat/completions 请求记到按 Key 的用量表和调用记录；写库失败只记日志。
+func (h *handler) recordUsage(keyID, reqModel string, failed bool, usage openAIUsage, call model.Call) {
 	// 模型名由调用方填写；清单外又失败的归为未知，免得随手写的名字各占一行。
 	if failed && !slices.Contains(h.models, reqModel) {
 		reqModel = ""
@@ -246,6 +284,9 @@ func (h *handler) recordUsage(keyID, reqModel string, failed bool, usage openAIU
 	defer cancel()
 	if err := h.cfg.Usage.AddKeyUsage(ctx, u); err != nil {
 		h.log.Warn("记录 Key 用量失败", "err", err)
+	}
+	if err := h.cfg.Usage.AddCall(ctx, call); err != nil {
+		h.log.Warn("写入调用记录失败", "err", err)
 	}
 }
 
@@ -463,6 +504,9 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeOpenAIError(w http.ResponseWriter, status int, typ, msg string) {
+	if sw, ok := w.(*statusWriter); ok {
+		sw.why = msg
+	}
 	writeJSON(w, status, map[string]any{
 		"error": map[string]any{"message": msg, "type": typ, "code": status},
 	})

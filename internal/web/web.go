@@ -54,7 +54,9 @@ type Config struct {
 	PublicAPI    http.Handler  // 可选的 OpenAI 兼容模型接口，挂载在 /v1/
 	// KeyUsage 返回按调用方 Key 聚合的用量；为空时 /api/state 不带 keyUsage。
 	KeyUsage func(ctx context.Context) ([]model.KeyUsageView, error)
-	Models   []string // 对外模型接口有哪些模型，给看板的接口文档用
+	// Calls 查调用记录；为空时没有 GET /api/calls。
+	Calls  func(ctx context.Context, f model.CallFilter) ([]model.Call, error)
+	Models []string // 对外模型接口有哪些模型，给看板的接口文档用
 	// Keys 管理调用方 Key；为空时没有这几个接口。
 	Keys KeyAdmin
 	Log  *slog.Logger
@@ -162,6 +164,9 @@ func (s *server) routes() http.Handler {
 			KeyUsage []model.KeyUsageView `json:"keyUsage"`
 		}{State: st, KeyUsage: usage}, nil)
 	})
+	if s.cfg.Calls != nil {
+		mux.HandleFunc("GET /api/calls", s.listCalls)
+	}
 	mux.HandleFunc("GET /api/login/{state}", s.loginStatus)
 	mux.HandleFunc("GET /oauth-callback", s.oauthCallback)
 	if s.cfg.AdminAuth != nil {

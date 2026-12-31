@@ -261,10 +261,73 @@ func (s *Store) RequestCounts(ctx context.Context, since time.Time) (map[string]
 	return out, rows.Err()
 }
 
+// LastUses 返回每个分组最近一次成功的请求用的账号。
+func (s *Store) LastUses(ctx context.Context) (map[model.Group]model.LastUse, error) {
+	// SQLite 里和 MAX 一起取的列来自最大的那一行
+	rows, err := s.db.QueryContext(ctx, `SELECT grp, email, MAX(time) FROM requests
+		WHERE grp != '' AND status BETWEEN 200 AND 299 GROUP BY grp`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[model.Group]model.LastUse{}
+	for rows.Next() {
+		var (
+			g  model.Group
+			u  model.LastUse
+			at sql.NullInt64
+		)
+		if err := rows.Scan(&g, &u.Email, &at); err != nil {
+			return nil, err
+		}
+		u.Time = fromNanos(at)
+		out[g] = u
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) AddCall(ctx context.Context, c model.Call) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO calls
+		(time, key_id, model, email, status, failed, duration_ms, first_ms, tries, stream, prompt_tokens, completion_tokens, total_tokens, error)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		nanos(c.Time), c.KeyID, c.Model, c.Email, c.Status, c.Failed, c.DurationMS, c.FirstMS, c.Tries, c.Stream,
+		c.PromptTokens, c.CompletionTokens, c.TotalTokens, c.Error)
+	return err
+}
+
+// ListCalls 按时间倒序返回符合条件的调用。
+func (s *Store) ListCalls(ctx context.Context, f model.CallFilter) ([]model.Call, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, time, key_id, model, email, status, failed, duration_ms, first_ms, tries, stream,
+		prompt_tokens, completion_tokens, total_tokens, error FROM calls
+		WHERE time >= ? AND (? = '' OR key_id = ?) AND (NOT ? OR failed) ORDER BY time DESC, id DESC LIMIT ?`,
+		bound(f.Since), f.KeyID, f.KeyID, f.Failed, f.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []model.Call{}
+	for rows.Next() {
+		var (
+			c  model.Call
+			at sql.NullInt64
+		)
+		if err := rows.Scan(&c.ID, &at, &c.KeyID, &c.Model, &c.Email, &c.Status, &c.Failed, &c.DurationMS, &c.FirstMS, &c.Tries, &c.Stream,
+			&c.PromptTokens, &c.CompletionTokens, &c.TotalTokens, &c.Error); err != nil {
+			return nil, err
+		}
+		c.Time = fromNanos(at)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) Prune(ctx context.Context, before time.Time) error {
 	at := bound(before)
 	return s.inTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM requests WHERE time < ?`, at); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM calls WHERE time < ?`, at); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `DELETE FROM events WHERE time < ?`, at)

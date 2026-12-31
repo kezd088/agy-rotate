@@ -344,6 +344,10 @@ func TestReportRequestLogs(t *testing.T) {
 	}
 	eq(t, "失败的非推理请求", e.st.requests[1].Status, 500)
 	eq(t, "LastUsedAt", e.st.account(t, "a@x").LastUsedAt, t0)
+	st, err := e.p.State(context.Background())
+	if err != nil || st.LastUsed[model.GroupGemini] != (model.LastUse{Email: "a@x", Time: t0}) {
+		t.Fatalf("最近用的账号 %+v, %v", st.LastUsed, err)
+	}
 }
 
 func TestReportSuccessRefreshesQuotaDebounced(t *testing.T) {

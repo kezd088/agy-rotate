@@ -34,6 +34,7 @@ func (p *Pool) State(ctx context.Context) (model.State, error) {
 		Now:       now,
 		Threshold: p.threshold,
 		Current:   maps.Clone(p.current),
+		LastUsed:  maps.Clone(p.lastUsed),
 		Accounts:  make([]model.AccountView, 0, len(p.accounts)),
 		Events:    events,
 	}

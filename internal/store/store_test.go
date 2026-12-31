@@ -292,6 +292,65 @@ func TestRequestCountsAndPrune(t *testing.T) {
 	}
 }
 
+func TestCallsAndLastUses(t *testing.T) {
+	s := openTest(t)
+	now := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	ok := model.Call{Time: now, KeyID: "k1", Model: "m", Email: "a@x.com", Status: 200, DurationMS: 900, FirstMS: 300, Tries: 2, Stream: true, PromptTokens: 3, CompletionTokens: 2, TotalTokens: 5}
+	bad := model.Call{Time: now.Add(time.Minute), KeyID: "k1", Model: "m", Status: 403, Failed: true, Error: "没有权限"}
+	other := model.Call{Time: now.Add(2 * time.Minute), KeyID: "k2", Status: 503, Failed: true, Error: "没有可用账号"}
+	for _, c := range []model.Call{ok, bad, other} {
+		if err := s.AddCall(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := func(f model.CallFilter) []model.Call {
+		t.Helper()
+		f.Limit = 10
+		got, err := s.ListCalls(ctx, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range got {
+			got[i].ID = 0
+		}
+		return got
+	}
+	for _, tc := range []struct {
+		f    model.CallFilter
+		want []model.Call
+	}{
+		{model.CallFilter{}, []model.Call{other, bad, ok}},
+		{model.CallFilter{KeyID: "k1"}, []model.Call{bad, ok}},
+		{model.CallFilter{KeyID: "k1", Failed: true}, []model.Call{bad}},
+		{model.CallFilter{Since: now.Add(90 * time.Second)}, []model.Call{other}},
+	} {
+		if got := list(tc.f); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%+v：got %+v", tc.f, got)
+		}
+	}
+	if err := s.Prune(ctx, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if got := list(model.CallFilter{}); len(got) != 2 {
+		t.Fatalf("Prune 后 %+v", got)
+	}
+
+	for _, r := range []model.RequestLog{
+		{Time: now, Email: "a@x.com", Group: model.GroupGemini, Status: 200},
+		{Time: now.Add(time.Minute), Email: "b@x.com", Group: model.GroupGemini, Status: 200},
+		{Time: now.Add(2 * time.Minute), Email: "c@x.com", Group: model.GroupGemini, Status: 429},
+		{Time: now.Add(3 * time.Minute), Email: "d@x.com", Status: 200},
+	} {
+		if err := s.AddRequest(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := map[model.Group]model.LastUse{model.GroupGemini: {Email: "b@x.com", Time: now.Add(time.Minute)}}
+	if got, err := s.LastUses(ctx); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("LastUses = %+v, %v", got, err)
+	}
+}
+
 func TestSettings(t *testing.T) {
 	s := openTest(t)
 	if v, err := s.GetSetting(ctx, "threshold"); err != nil || v != "" {

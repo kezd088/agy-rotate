@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"strings"
@@ -13,6 +14,19 @@ import (
 // 浏览器 / Host 校验。
 type Forwarder struct {
 	p *proxy
+}
+
+// Trace 收下一次转发用了谁。只在 Forward 返回（或 panic）之后读。
+type Trace struct {
+	Email string // 最后一次用的账号
+	Tries int    // 用了几次账号
+}
+
+type traceKey struct{}
+
+// WithTrace 让用这个 ctx 的转发把用到的账号写进 t。
+func WithTrace(ctx context.Context, t *Trace) context.Context {
+	return context.WithValue(ctx, traceKey{}, t)
 }
 
 // NewForwarder 用与代理相同的配置创建转发入口。

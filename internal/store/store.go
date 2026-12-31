@@ -155,6 +155,25 @@ var migrations = []string{
 		name   TEXT NOT NULL,
 		grp    TEXT NOT NULL -- 分组路径，用 / 分上下级；空是未分组
 	) STRICT;`,
+	`CREATE TABLE calls ( -- 调用方用 Key 发来的每次对话，不存提问和回答
+		id                INTEGER PRIMARY KEY AUTOINCREMENT,
+		time              INTEGER NOT NULL,
+		key_id            TEXT NOT NULL,
+		model             TEXT NOT NULL,
+		email             TEXT NOT NULL,
+		status            INTEGER NOT NULL,
+		failed            INTEGER NOT NULL,
+		duration_ms       INTEGER NOT NULL,
+		first_ms          INTEGER NOT NULL,
+		tries             INTEGER NOT NULL,
+		stream            INTEGER NOT NULL,
+		prompt_tokens     INTEGER NOT NULL,
+		completion_tokens INTEGER NOT NULL,
+		total_tokens      INTEGER NOT NULL,
+		error             TEXT NOT NULL
+	) STRICT;
+	CREATE INDEX calls_time ON calls (time);
+	CREATE INDEX calls_key ON calls (key_id, time);`,
 }
 
 // Open 打开数据库（不存在时创建，所在目录不存在时以 0700 创建），把文件权限收紧到 0600，并执行未完成的迁移。

@@ -267,6 +267,9 @@ func (p *Pool) Report(ctx context.Context, at model.Attempt) bool {
 	switch {
 	case at.Status >= 200 && at.Status < 300:
 		if at.Group != "" {
+			p.mu.Lock()
+			p.lastUsed[at.Group] = model.LastUse{Email: at.Email, Time: now}
+			p.mu.Unlock()
 			p.markUsed(at.Email, now)
 		}
 		return false

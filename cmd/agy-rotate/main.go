@@ -330,6 +330,7 @@ func cmdServe(ctx context.Context, args []string) error {
 				}
 				return keyRing.Views(rows, time.Now()), nil
 			},
+			Calls:  st.ListCalls,
 			Keys:   keyRing,
 			Models: models,
 			Log:    log,

@@ -19,6 +19,7 @@ import (
 type fakeUsageStore struct {
 	mu   sync.Mutex
 	rows []model.KeyUsage
+	made []model.Call
 	err  error
 }
 
@@ -26,6 +27,13 @@ func (f *fakeUsageStore) AddKeyUsage(_ context.Context, u model.KeyUsage) error 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.rows = append(f.rows, u)
+	return f.err
+}
+
+func (f *fakeUsageStore) AddCall(_ context.Context, c model.Call) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.made = append(f.made, c)
 	return f.err
 }
 
@@ -145,6 +153,37 @@ func TestKeyUsageRecordedOnErrors(t *testing.T) {
 	}
 	if rows[1].Model != "" || rows[1].Requests != 1 || rows[1].Errors != 1 {
 		t.Fatalf("解析错误记录不符: %+v", rows[1])
+	}
+	// 调用记录和用量一一对应，写明用了谁、为什么错
+	if len(us.made) != 2 {
+		t.Fatalf("应有 2 条调用记录: %+v", us.made)
+	}
+	if c := us.made[0]; !c.Failed || c.Status != 429 || c.KeyID != KeyID("k") || c.Email != "secret@example.com" || c.Tries != 1 || c.Error != "quota exhausted" {
+		t.Fatalf("上游错误的调用记录: %+v", c)
+	}
+	if c := us.made[1]; !c.Failed || c.Status != 400 || c.Email != "" || c.Error != "请求体必须是 JSON 对象" {
+		t.Fatalf("请求不合法的调用记录: %+v", c)
+	}
+}
+
+func TestCallKeepsNoContent(t *testing.T) {
+	up, _ := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"response":{"candidates":[{"content":{"parts":[{"text":"回答内容"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}}`)
+	})
+	h, us := testHandlerWithUsage(t, up.URL, []string{"k"})
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"gemini-helium-high","messages":[{"role":"user","content":"提问内容"}]}`))
+	req.Header.Set("Authorization", "Bearer k")
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	if len(us.made) != 1 {
+		t.Fatalf("应有 1 条: %+v", us.made)
+	}
+	c := us.made[0]
+	if c.Failed || c.Error != "" || c.Status != 200 || c.TotalTokens != 5 || c.Model != "gemini-helium-high" {
+		t.Fatalf("成功的调用记录: %+v", c)
+	}
+	if b, _ := json.Marshal(c); strings.Contains(string(b), "内容") {
+		t.Fatalf("调用记录不能有提问和回答: %s", b)
 	}
 }
 

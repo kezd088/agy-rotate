@@ -55,8 +55,21 @@ export type KeyUsage = {
   lastUsedAt?: string
   models: ({ model: string } & Counts)[]
 }
+/** 一次对话请求；不含提问和回答 */
+export type Call = {
+  id: number
+  time: string
+  keyId: string
+  model: string
+  email?: string
+  status: number
+  failed: boolean
+  error?: string
+}
 export type PoolState = {
   now: string
+  /** 每组最近一次成功用的账号 */
+  lastUsed: Partial<Record<Group, { email: string; time: string }>>
   threshold: number
   current: Partial<Record<Group, string>>
   accounts: Account[]

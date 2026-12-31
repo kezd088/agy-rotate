@@ -63,6 +63,7 @@ type Pool struct {
 	accounts  map[string]*model.Account
 	cooldowns map[cdKey]model.Cooldown
 	current   map[model.Group]string
+	lastUsed  map[model.Group]model.LastUse // 每组最近一次成功用的账号
 	threshold float64
 	failures  map[string]int         // 连续临时检查失败次数
 	statusVer map[string]int64       // 状态版本，状态真正变化时递增；检查结束时据此判断状态是否被别处改过
@@ -164,6 +165,9 @@ func New(st model.Store, api model.GoogleAPI, cfg Config, log *slog.Logger) (*Po
 		if v != "" {
 			p.current[g] = v
 		}
+	}
+	if p.lastUsed, err = st.LastUses(ctx); err != nil {
+		return nil, fmt.Errorf("读取最近用的账号：%w", err)
 	}
 	return p, nil
 }

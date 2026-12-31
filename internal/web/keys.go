@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/riba2534/agy-rotate/internal/model"
 )
@@ -109,4 +110,21 @@ func (s *server) replyKey(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	}
 	s.reply(w, r, nil, err)
+}
+
+// maxCalls 是一次最多返回的调用记录。
+const maxCalls = 500
+
+// listCalls 返回近 7 天（含今天，和用量表的「近 7 天」同一段）的调用，新的在前。
+// key 只看一把 Key 的，failed=1 只看失败的。
+func (s *server) listCalls(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	y, m, d := s.now().Date()
+	calls, err := s.cfg.Calls(r.Context(), model.CallFilter{
+		KeyID:  q.Get("key"),
+		Failed: q.Get("failed") == "1",
+		Since:  time.Date(y, m, d-6, 0, 0, 0, 0, time.Local),
+		Limit:  maxCalls,
+	})
+	s.reply(w, r, calls, err)
 }
