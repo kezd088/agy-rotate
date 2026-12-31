@@ -154,9 +154,9 @@ const columnsOf = (
       k.children || isGone(k) ? (
         <None />
       ) : (
-        <span className="flex min-w-0 items-center gap-1 font-mono text-xs">
+        <span className="flex w-full min-w-0 items-center gap-1 font-mono text-xs">
           <Clip>{k.key}</Clip>
-          <span {...HELD}>
+          <span {...HELD} className="ml-auto shrink-0">
             <IconKey
               icon={CopyIcon}
               name="复制完整 Key"
