@@ -1,0 +1,328 @@
+/* agy-pool 登录助手内容脚本。
+   在 Google 登录页里做 DOM 填充和点击（等同密码管理器，不用 CDP 驱动登录），
+   凭据从本机控制服务拿（经 background 中转，带随机令牌）。
+   遇到验证码、两步验证、辅助邮箱、设备确认等页面时停下并上报，等本人手动处理；不自动填验证码。 */
+(function () {
+  'use strict';
+
+  if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.sendMessage) return;
+
+  const IS_GOOGLE = /(^|\.)google\.com$/i.test(location.hostname);
+  const IS_LOCAL_TEST = (location.hostname === '127.0.0.1' || location.hostname === 'localhost') && /^\/warmup\//.test(location.pathname);
+  if (!IS_GOOGLE && !IS_LOCAL_TEST) return;
+
+  function ask(msg) {
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage(msg, (resp) => resolve(resp || null));
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  function isVisible(el) {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
+  }
+
+  const rand = (a, b) => a + Math.floor(Math.random() * (b - a));
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // 人工接管让位：本人在这台机器上真实操作过（事件 isTrusted）就暂停自动流程 3 分钟。
+  const HUMAN_YIELD_MS = 3 * 60 * 1000;
+  let humanAt = 0;
+  ['mousedown', 'keydown', 'wheel', 'touchstart'].forEach((t) =>
+    document.addEventListener(t, (e) => { if (e && e.isTrusted) humanAt = Date.now(); }, true));
+  const humanHolding = () => humanAt && Date.now() - humanAt < HUMAN_YIELD_MS;
+
+  let job = null;
+  let started = false;
+  let startedAt = 0;
+  const sent = {};
+  const sendEvent = (type, extra) => {
+    const key = type + '|' + (extra && extra.reason ? extra.reason : '') + '|' + location.pathname;
+    if (sent[key] && type !== 'failed') return;
+    sent[key] = true;
+    ask({ type: 'event', data: Object.assign({ type, url: location.href }, extra || {}) });
+  };
+
+  // React 受控 input：用原生 setter 逐字输入并派发事件，节奏模仿真人。
+  async function setVal(el, val) {
+    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+    el.focus();
+    await sleep(rand(250, 550));
+    setter.call(el, '');
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    for (const ch of val) {
+      if (humanHolding()) return false;
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: ch, bubbles: true }));
+      setter.call(el, el.value + ch);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new KeyboardEvent('keyup', { key: ch, bubbles: true }));
+      await sleep(rand(110, 240));
+    }
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return el.value === val;
+  }
+
+  async function clickNext(sel) {
+    await sleep(rand(700, 1400));
+    if (humanHolding()) return false;
+    let btn = sel ? document.querySelector(sel) : null;
+    if (btn) {
+      const real = btn.querySelector('button') || btn;
+      real.click();
+      return true;
+    }
+    const hit = Array.from(document.querySelectorAll('button')).find(
+      (b) => /next|下一步|继续|verify|confirm|下一頁/i.test(b.textContent || '') && isVisible(b),
+    );
+    if (hit) {
+      hit.click();
+      return true;
+    }
+    return false;
+  }
+
+  // 步骤节流：同一步冷却 8 秒再允许重试，最多 6 次，防止无限点 Next 触发风控。
+  const done = new Map();
+  const tries = {};
+  const RETRY_MS = 8000;
+  const MAX_TRY = 6;
+  const busy = (k) => done.has(k) && Date.now() - done.get(k) < RETRY_MS;
+  const skip = (k) => busy(k) || (tries[k] || 0) >= MAX_TRY;
+  const mark = (k) => {
+    done.set(k, Date.now());
+    tries[k] = (tries[k] || 0) + 1;
+  };
+  let acting = false;
+
+  async function step(key, fill) {
+    if (acting || skip(key)) return;
+    acting = true;
+    mark(key);
+    try {
+      await sleep(rand(500, 1100));
+      await fill();
+    } catch (e) {
+      console.warn('[agy-pool] 步骤异常:', key, e && e.message);
+    } finally {
+      acting = false;
+    }
+  }
+
+  function visiblePassword() {
+    return Array.from(document.querySelectorAll('input[type="password"], input[name=Passwd]')).find(isVisible) || null;
+  }
+
+  function bodyText() {
+    return document.body ? document.body.innerText || '' : '';
+  }
+
+  const CONSENT_TEXT_RE = /wants to access your google account|想要访问您的 ?google ?账号|要访问您的 ?google ?账号|wants to access your account/i;
+
+  function findConsentButton() {
+    const txt = bodyText();
+    const onOauth = /(\/o\/oauth2\/|\/signin\/oauth|oauthchooseaccount|\/consent)/.test(location.pathname + location.href);
+    if (!CONSENT_TEXT_RE.test(txt) && !(onOauth && /allow|continue|允许|继续|同意|授权/i.test(txt))) return null;
+    return Array.from(document.querySelectorAll('button, [role="button"], input[type=submit]')).find(
+      (b) => /^(allow|continue|允许|继续|同意|授权)$/i.test((b.textContent || b.value || '').trim()) && isVisible(b) && !b.disabled,
+    ) || null;
+  }
+
+  function findChooserTile(email) {
+    let tile = document.querySelector('[data-identifier="' + email + '"]');
+    if (tile && isVisible(tile)) return tile;
+    tile = document.querySelector(`div[data-email="${email}"]`);
+    if (tile && isVisible(tile)) return tile;
+    return null;
+  }
+
+  // 已知需要本人处理的页面（不自动处理）
+  function detectChallenge() {
+    const u = location.href.toLowerCase();
+    const txt = bodyText();
+    const capImg = document.querySelector('#captchaimg, img[src*="/Captcha"], img[src*="captcha"]');
+    if ((capImg && isVisible(capImg)) || Array.from(document.querySelectorAll('input[name="ca"], input#ca')).find(isVisible) ||
+        /type the text you hear or see|输入你(听到|看到)的(字符|文字)/i.test(txt)) return '图片验证码';
+    if (/\/sorry\/|\/recaptcha/.test(u)) return '验证码';
+    if (/rejected|disabled|deniedsigninrejected|\/challenge\/dp\b/.test(u)) return '账号被拒/停用/设备验证';
+    if (/changepassword|updatepassword|speedbump\/changepw/.test(u)) return '要求更换密码';
+    if (/\/challenge\/(ipp|iap|kpp)\b/.test(u)) return '手机/额外验证';
+    if (/\/signin\/challenge\//.test(location.pathname) && !/\/challenge\/(pwd|identifier)$/.test(location.pathname)) return '两步验证/身份验证';
+    if (document.querySelector('#totpPin') && isVisible(document.querySelector('#totpPin'))) return '两步验证';
+    if (document.querySelector('input[name="knowledgePreregisteredEmailResponse"]')) return '辅助邮箱验证';
+    if (/\/speedbump\//.test(u)) return '确认页';
+    if (/try another way|2-step verification|two-step verification|verify it'?s you|confirm you'?re trying to sign in|confirm your recovery email|tap yes on your phone|试试其他方式|两步验证|需要验证/i.test(txt)) return '身份验证';
+    return '';
+  }
+
+  const PASSWORD_ERROR_RE = /wrong password|incorrect password|密码错误|密码不正确/i;
+  const DISABLED_RE = /account (has been )?disabled|your account was disabled|账号已停用|账号已被停用|帐号已停用/i;
+  const REJECTED_TEXT_RE = /this browser or app may not be secure|couldn'?t sign you in|browser or app may not be secure/i;
+
+  function warmupDone() {
+    if (!job || !job.warmup || !job.warmupSuccessPattern) return false;
+    try {
+      return new RegExp(job.warmupSuccessPattern, 'i').test(location.href);
+    } catch {
+      return false;
+    }
+  }
+
+  let lastHref = location.href;
+  let pageReadyAt = Date.now() + rand(1200, 2200);
+  let challengeFor = '';
+
+  function tick() {
+    if (!job) return;
+    if (Date.now() - startedAt > 20 * 60 * 1000) return;
+
+    if (location.href !== lastHref) {
+      lastHref = location.href;
+      done.clear();
+      pageReadyAt = Date.now() + rand(1200, 2200);
+    }
+
+    if (warmupDone()) {
+      sendEvent('warmup_ok');
+      return;
+    }
+
+    if (humanHolding()) return;
+
+    const txt = bodyText();
+    if (PASSWORD_ERROR_RE.test(txt)) {
+      sendEvent('failed', { reason: 'password_rejected' });
+      return;
+    }
+    if (DISABLED_RE.test(txt)) {
+      sendEvent('failed', { reason: 'account_disabled' });
+      return;
+    }
+    if (/\/v3\/signin\/rejected/.test(location.pathname) || (REJECTED_TEXT_RE.test(txt) && !visiblePassword() && !document.querySelector('#identifierId'))) {
+      sendEvent('failed', { reason: 'signin_rejected' });
+      return;
+    }
+
+    if (acting || Date.now() < pageReadyAt) return;
+
+    // 「Verify it's you」纯确认页：只有一个 Next，点过去
+    if (/\/signin\/confirmidentifier/.test(location.pathname)) {
+      if (challengeFor) {
+        challengeFor = '';
+        sendEvent('resumed');
+      }
+      const go = Array.from(document.querySelectorAll('button,[role="button"]')).find(
+        (b) => /^(next|下一步|继续|continue)$/i.test((b.textContent || '').trim()) && isVisible(b) && !b.disabled,
+      );
+      if (go) return void step('confirmid', async () => { await sleep(rand(400, 900)); go.click(); });
+      return;
+    }
+
+    const email = document.querySelector('#identifierId');
+    const emailIn = email && isVisible(email) ? email : null;
+    if (emailIn) {
+      if (challengeFor) {
+        challengeFor = '';
+        sendEvent('resumed');
+      }
+      if (!emailIn.value) {
+        return void step('email', async () => {
+          if (await setVal(emailIn, job.email)) {
+            sendEvent('filled_email');
+            await clickNext('#identifierNext');
+          }
+        });
+      }
+      return;
+    }
+
+    const pw = visiblePassword();
+    if (pw) {
+      if (challengeFor) {
+        challengeFor = '';
+        sendEvent('resumed');
+      }
+      if (!pw.value) {
+        return void step('pw', async () => {
+          if (await setVal(pw, job.password)) {
+            sendEvent('filled_password');
+            await clickNext('#passwordNext');
+          }
+        });
+      }
+      return;
+    }
+
+    const consentBtn = findConsentButton();
+    if (consentBtn) {
+      if (challengeFor) {
+        challengeFor = '';
+        sendEvent('resumed');
+      }
+      return void step('consent', async () => {
+        await sleep(rand(400, 900));
+        consentBtn.click();
+        sendEvent('consent_clicked');
+      });
+    }
+
+    const tile = findChooserTile(job.email);
+    if (tile) {
+      if (challengeFor) {
+        challengeFor = '';
+        sendEvent('resumed');
+      }
+      return void step('chooser', async () => {
+        await sleep(rand(400, 900));
+        tile.click();
+        sendEvent('chooser_clicked');
+      });
+    }
+
+    // 没有可填的输入框：判断是不是需要本人处理的页面
+    const stuck = detectChallenge();
+    if (stuck) {
+      if (challengeFor !== location.href) {
+        challengeFor = location.href;
+        sendEvent('challenge', { reason: stuck });
+      }
+      return;
+    }
+    if (challengeFor) {
+      challengeFor = '';
+      sendEvent('resumed');
+    }
+  }
+
+  let deb = null;
+  const schedule = () => {
+    if (deb) return;
+    deb = setTimeout(() => {
+      deb = null;
+      try { tick(); } catch (e) { /* 忽略 */ }
+    }, 700);
+  };
+
+  async function pollJob() {
+    if (started) return;
+    const r = await ask({ type: 'getJob' });
+    if (!r || !r.active || !r.email || !r.password) return;
+    job = r;
+    started = true;
+    startedAt = Date.now();
+    const obs = new MutationObserver(schedule);
+    if (document.body) obs.observe(document.body, { childList: true, subtree: true });
+    setInterval(() => {
+      try { tick(); } catch (e) { /* 忽略 */ }
+    }, 1000);
+    schedule();
+  }
+
+  pollJob();
+  setInterval(pollJob, 1000);
+})();

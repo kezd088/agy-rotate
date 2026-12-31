@@ -8,6 +8,7 @@ import { loadAccountsFile, loadProxiesFile } from './src/csv.mjs';
 import { Ledger, ensureStateDir } from './src/ledger.mjs';
 import { AgyClient } from './src/client.mjs';
 import { defaultBrowserFlow, redact, secretList, sha16 } from './src/browser.mjs';
+import { extensionBrowserFlow } from './src/extension.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 
@@ -37,7 +38,8 @@ const HELP = `用法: node tools/batch-login/login.mjs --accounts <csv> [选项]
   --proxies <path>              代理表（每行一个 http(s)://user:pass@host:port），按账号顺序分配；CSV 的 proxy_url 列优先
   --proxy <url>                 全局代理（前面的优先）
   --headless                    无头模式（默认 headed，便于本人接管验证码）
-  --channel <auto|chrome|chromium>  浏览器内核（默认 auto：有本机 Chrome 用 Chrome，没装再回退 Playwright 自带）
+  --engine <extension|playwright>  登录驱动（默认 extension：本机真实 Chrome + 登录助手扩展在页面内填表，不用 CDP 驱动登录；playwright 为旧方式）
+  --channel <auto|chrome|chromium>  playwright 驱动的浏览器内核（默认 auto）
   --warmup                      首登养号：不连看板、不走 OAuth，用同一 profile 和代理直接登录 accounts.google.com
   --resume                      默认开启：跳过 success，重试 needs_human / failed / pending
   -h, --help                    显示帮助
@@ -60,13 +62,14 @@ export function parseArgs(argv) {
     proxy: '',
     proxies: '',
     headless: false,
+    engine: 'extension',
     channel: 'auto',
     warmup: false,
     help: false,
   };
   const takesValue = new Set([
     'accounts', 'server', 'admin-password-file', 'state-dir', 'concurrency', 'only',
-    'human-timeout', 'account-timeout', 'min-delay', 'max-delay', 'proxy', 'proxies', 'channel',
+    'human-timeout', 'account-timeout', 'min-delay', 'max-delay', 'proxy', 'proxies', 'engine', 'channel',
   ]);
   const bools = new Set(['screenshots', 'dry-run', 'headless', 'warmup', 'resume', 'retry-failed', 'help', 'h']);
   for (let i = 0; i < argv.length; i++) {
@@ -104,6 +107,7 @@ export function parseArgs(argv) {
         case 'max-delay': opts.maxDelay = Number(val); break;
         case 'proxy': opts.proxy = val; break;
         case 'proxies': opts.proxies = val; break;
+        case 'engine': opts.engine = val; break;
         case 'channel': opts.channel = val; break;
       }
     } else {
@@ -117,6 +121,9 @@ export function parseArgs(argv) {
   }
   for (const k of ['humanTimeout', 'accountTimeout']) {
     if (!Number.isFinite(opts[k]) || opts[k] <= 0) throw new Error(`--${k === 'humanTimeout' ? 'human-timeout' : 'account-timeout'} 必须是正数`);
+  }
+  if (!['extension', 'playwright'].includes(opts.engine)) {
+    throw new Error('--engine 只能是 extension 或 playwright');
   }
   if (!['auto', 'chrome', 'chromium'].includes(opts.channel)) {
     throw new Error('--channel 只能是 auto、chrome 或 chromium');
@@ -196,7 +203,7 @@ export async function processAccount(row, ctx) {
 
   const profileDir = path.join(opts.stateDir, 'profiles', sha16(email));
   const screenshotDir = path.join(opts.stateDir, 'screenshots');
-  const flow = browserFlow || defaultBrowserFlow;
+  const flow = browserFlow || (opts.engine === 'playwright' ? defaultBrowserFlow : extensionBrowserFlow);
   let result;
   try {
     result = await flow({
@@ -216,6 +223,7 @@ export async function processAccount(row, ctx) {
       log,
       signal,
       registerContext: (c) => activeContexts.add(c),
+      loginCheck: session ? () => client.loginStatus(session.state) : null,
     });
   } catch (err) {
     result = { status: 'failed', reason: `${err?.name || 'Error'}: ${err?.message || String(err)}` };
@@ -234,7 +242,7 @@ export async function processAccount(row, ctx) {
   }
 
   if (result.status === 'callback') {
-    const st = await waitLoginDone(client, session.state, opts.accountTimeout * 1000, signal);
+    const st = result.loginState || await waitLoginDone(client, session.state, opts.accountTimeout * 1000, signal);
     if (signal?.aborted) {
       ledger.set(email, { status: 'failed', reason: 'interrupted' });
       return { email, status: 'failed' };

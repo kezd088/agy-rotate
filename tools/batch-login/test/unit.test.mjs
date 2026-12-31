@@ -52,8 +52,11 @@ test('参数解析：默认值与校验', () => {
   assert.equal(o.accountTimeout, 300);
   assert.equal(o.headless, false);
   assert.equal(o.warmup, false);
+  assert.equal(o.engine, 'extension');
   assert.equal(o.channel, 'auto');
   assert.equal(parseArgs(['--accounts', 'a.csv', '--warmup']).warmup, true);
+  assert.equal(parseArgs(['--accounts', 'a.csv', '--engine', 'playwright']).engine, 'playwright');
+  assert.throws(() => parseArgs(['--accounts', 'a.csv', '--engine', 'firefox']), /extension 或 playwright/);
   assert.equal(parseArgs(['--accounts', 'a.csv', '--channel', 'chrome']).channel, 'chrome');
   assert.throws(() => parseArgs(['--accounts', 'a.csv', '--channel', 'firefox']), /auto、chrome 或 chromium/);
   assert.deepEqual(parseArgs(['--accounts=a.csv', '--only', 'a@x.com,b@x.com', '--concurrency=3']).only, ['a@x.com', 'b@x.com']);
