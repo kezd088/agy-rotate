@@ -348,3 +348,18 @@ func TestLoginCodeRejectedForAutoCallback(t *testing.T) {
 		t.Fatalf("自动回调应仍可用：%d", rec.Code)
 	}
 }
+
+// 贴码会话只能由登录后的看板提交：state 在发出去的链接里，公开的回调入口不能替它完成。
+func TestCallbackRejectsManualSession(t *testing.T) {
+	e := newManualEnv(t)
+	state, _ := e.startLogin(t, `{}`)
+	if rec := e.callback("state=" + url.QueryEscape(state) + "&code=4%2Fabc"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("回调状态码 %d", rec.Code)
+	}
+	if e.oauth.exchanges != 0 {
+		t.Fatal("回调入口替贴码会话换了令牌")
+	}
+	if rec := e.do("POST", "/api/login/"+url.PathEscape(state)+"/code", `{"code":"4/abc"}`, true); rec.Code != http.StatusOK {
+		t.Fatalf("看板贴码应仍可用：%d", rec.Code)
+	}
+}

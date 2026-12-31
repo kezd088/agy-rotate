@@ -90,11 +90,8 @@ func (s *server) submitLoginCode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "这个授权码属于另一条授权链接，请用这次打开的链接重新授权")
 		return
 	}
-	sess, claimed, ok := s.claimLogin(state)
-	if !ok || claimed.redirect != codePageURI {
-		if ok {
-			s.releaseLogin(sess)
-		}
+	sess, claimed, ok := s.claimLogin(state, true)
+	if !ok {
 		writeError(w, http.StatusNotFound, "授权会话不存在、已过期或已经用过，请重新添加账号")
 		return
 	}
@@ -122,12 +119,13 @@ func parsePastedCode(text string) (code, state string) {
 }
 
 // claimLogin 在锁内把会话标记为已用，并发提交只有一个能继续；返回会话和它的快照。
-func (s *server) claimLogin(state string) (*loginSession, loginSession, bool) {
+// 贴码会话和自动回调会话各走各的入口：回调入口不需要登录，不能替贴码会话完成。
+func (s *server) claimLogin(state string, manual bool) (*loginSession, loginSession, bool) {
 	s.loginMu.Lock()
 	defer s.loginMu.Unlock()
 	s.pruneLoginsLocked()
 	sess := s.logins[state]
-	if sess == nil || sess.used {
+	if sess == nil || sess.used || (sess.redirect == codePageURI) != manual {
 		return nil, loginSession{}, false
 	}
 	sess.used = true
@@ -168,7 +166,7 @@ func (s *server) oauthCallback(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	state := q.Get("state")
 
-	sess, claimed, ok := s.claimLogin(state)
+	sess, claimed, ok := s.claimLogin(state, false)
 	if !ok {
 		s.resultPage(w, http.StatusBadRequest, "授权链接无效、已过期或已经用过，请回到看板重新添加账号。", nil)
 		return
