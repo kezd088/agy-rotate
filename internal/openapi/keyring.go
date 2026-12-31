@@ -140,14 +140,22 @@ func (r *KeyRing) Create(ctx context.Context, name, group string) (model.APIKey,
 	return k, nil
 }
 
-// SetLabel 改一把 Key 的名称和分组，配置里的也能改。
-func (r *KeyRing) SetLabel(ctx context.Context, id, name, group string) error {
+// SetLabel 改一把 Key 的名称、分组，配置里的也能改。没给的那项不动：两个页面各改一项时不会互相盖掉。
+func (r *KeyRing) SetLabel(ctx context.Context, id string, name, group *string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.find(id) == nil {
+	k := r.find(id)
+	if k == nil {
 		return model.ErrNotFound
 	}
-	label, err := r.newLabel(id, name, group)
+	now := model.KeyLabel{Name: r.nameOf(*k), Group: r.labels[id].Group}
+	if name != nil {
+		now.Name = *name
+	}
+	if group != nil {
+		now.Group = *group
+	}
+	label, err := r.newLabel(id, now.Name, now.Group)
 	if err != nil {
 		return err
 	}
@@ -168,14 +176,15 @@ func (r *KeyRing) RenameGroup(ctx context.Context, from, to string) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	inside := strings.HasPrefix(to, from+"/")
 	var moved []model.KeyLabel
 	for _, l := range r.labels {
 		rest, under := strings.CutPrefix(l.Group+"/", from+"/")
+		// 两组并到一起后分不回去，要并就逐把 Key 改分组。改成自己下面已有的那一级也算
+		if strings.HasPrefix(l.Group+"/", to+"/") && (!under || inside) {
+			return fmt.Errorf("%w: 已经有「%s」这个分组", model.ErrInvalid, to)
+		}
 		if !under {
-			// 两组并到一起后分不回去，要并就逐把 Key 改分组
-			if strings.HasPrefix(l.Group+"/", to+"/") {
-				return fmt.Errorf("%w: 已经有「%s」这个分组", model.ErrInvalid, to)
-			}
 			continue
 		}
 		if l.Group, err = cleanGroup(to + "/" + rest); err != nil {

@@ -94,18 +94,25 @@ func TestKeyRing(t *testing.T) {
 	}
 
 	// 改名、分组两种 Key 都行，Key 本身不变。
-	if err := ring.SetLabel(ctx, fixed, "SPEED", "甲/丙"); err != nil {
+	if err := ring.SetLabel(ctx, fixed, ptr("SPEED"), ptr("甲/丙")); err != nil {
 		t.Fatal(err)
 	}
 	want("改名后", "fixed-key-0001", http.StatusOK)
-	if err := ring.SetLabel(ctx, saved.ID, "SPEED", ""); !errors.Is(err, model.ErrInvalid) {
+	if err := ring.SetLabel(ctx, saved.ID, ptr("SPEED"), ptr("")); !errors.Is(err, model.ErrInvalid) {
 		t.Fatalf("改成别人的名称：%v", err)
 	}
-	if err := ring.SetLabel(ctx, "nope", "x", ""); !errors.Is(err, model.ErrNotFound) {
+	// 两个页面各改一项，后存的不盖掉先存的
+	if err := errors.Join(ring.SetLabel(ctx, fixed, ptr("新名"), nil), ring.SetLabel(ctx, fixed, nil, ptr("甲/丙"))); err != nil || ring.labels[fixed].Name != "新名" {
+		t.Fatalf("各改一项：%v %+v", err, ring.labels[fixed])
+	}
+	if err := ring.SetLabel(ctx, fixed, ptr("SPEED"), nil); err != nil || ring.labels[fixed].Group != "甲/丙" {
+		t.Fatalf("只改名称动了分组：%v %+v", err, ring.labels[fixed])
+	}
+	if err := ring.SetLabel(ctx, "nope", ptr("x"), ptr("")); !errors.Is(err, model.ErrNotFound) {
 		t.Fatalf("不存在的 Key：%v", err)
 	}
 	for _, bad := range []string{"1/2/3/4/5", strings.Repeat("长", 21), "a\nb"} {
-		if err := ring.SetLabel(ctx, saved.ID, "测试", bad); !errors.Is(err, model.ErrInvalid) {
+		if err := ring.SetLabel(ctx, saved.ID, ptr("测试"), ptr(bad)); !errors.Is(err, model.ErrInvalid) {
 			t.Errorf("分组 %q 应被拒：%v", bad, err)
 		}
 	}
@@ -115,6 +122,9 @@ func TestKeyRing(t *testing.T) {
 	}
 	if err := ring.RenameGroup(ctx, "甲", "总/甲"); err != nil {
 		t.Fatal(err)
+	}
+	if err := ring.RenameGroup(ctx, "总", "总/甲"); !errors.Is(err, model.ErrInvalid) {
+		t.Fatalf("改成自己下面已有的分组：%v", err)
 	}
 	if err := ring.RenameGroup(ctx, "甲二", "总"); !errors.Is(err, model.ErrInvalid) {
 		t.Fatalf("改成已有的分组：%v", err)
@@ -146,3 +156,5 @@ func TestKeyRing(t *testing.T) {
 		t.Fatalf("删掉后名称应能再用：%v", err)
 	}
 }
+
+func ptr(s string) *string { return &s }
