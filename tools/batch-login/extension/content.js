@@ -160,6 +160,13 @@
     );
   }
 
+  // 可选提示页（如登录后的 passkey 注册 speedbump）：点「暂不/跳过」，不创建通行密钥也不绕过安全检查
+  function findSpeedbumpSkip() {
+    if (!/\/speedbump\//.test(location.pathname)) return null;
+    const btns = Array.from(document.querySelectorAll('button, [role="button"], a, [role="link"]')).filter(isVisible);
+    return btns.find((b) => /^(not now|skip|do this later|maybe later|no thanks|暂不|跳过|以后再说|现在不要|稍后)$/i.test((b.textContent || '').replace(/\s+/g, ' ').trim())) || null;
+  }
+
   function viewSummary() {
     const txt = bodyText().replace(/\s+/g, ' ').trim();
     const choices = [];
@@ -312,7 +319,24 @@
       });
     }
 
-    const tile = findChooserTile(job.email);
+    // 可选提示页（passkey 注册等）：点「暂不/跳过」继续，不点账号块
+    const skipBtn = findSpeedbumpSkip();
+    if (skipBtn) {
+      if (challengeFor) {
+        challengeFor = '';
+        sendEvent('resumed');
+      }
+      const label = (skipBtn.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+      return void step('speedbumpskip', async () => {
+        await sleep(rand(400, 900));
+        skipBtn.click();
+        sendEvent('speedbump_skipped', { reason: label });
+      });
+    }
+
+    // 账号选择页才点账号块；其他页面（如 speedbump 顶部）的账号/邮箱元素不能当选项点
+    const onChooserPage = /accountchooser|oauthchooseaccount|\/chooser/i.test(location.pathname + location.search);
+    const tile = onChooserPage ? findChooserTile(job.email) : null;
     if (tile) {
       if (challengeFor) {
         challengeFor = '';

@@ -285,3 +285,91 @@ test('扩展驱动：选中「验证器 App」→ 本机按密钥算 6 位码填
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// 登录通过 2FA 后 Google 常弹 passkey 注册 speedbump：页面顶部有账号块（data-email），
+// 选项是「Create a passkey」和「Not now」。脚本要跳过它，不能把账号块当账号选择点。
+function startSpeedbumpPages(secret) {
+  const seen = { skipped: 0, missed: 0 };
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const html = (body) => {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(body);
+    };
+    const step = (next) => html(`<!doctype html><html><body>
+      <input id="identifierId" type="email"><button id="identifierNext" type="button">Next</button>
+      <script>document.getElementById('identifierNext').onclick=()=>{location.href='/warmup/${next}'}</script></body></html>`);
+    if (url.pathname === '/warmup/login') return step('pass');
+    if (url.pathname === '/warmup/pass') {
+      return html(`<!doctype html><html><body>
+        <input type="password" id="Passwd" name="Passwd">
+        <button id="passwordNext" type="button">Next</button>
+        <script>document.getElementById('passwordNext').onclick=()=>{if(document.getElementById('Passwd').value===${JSON.stringify(PASSWORD)})location.href='/warmup/totp'}</script></body></html>`);
+    }
+    if (url.pathname === '/warmup/totp') {
+      return html(`<!doctype html><html><body>
+        <input id="totpPin" name="totpPin" type="tel" autocomplete="one-time-code">
+        <button id="totpNext" type="button">Next</button>
+        <script>
+          const expect=${JSON.stringify(totpCode(secret))};
+          document.getElementById('totpNext').onclick=()=>{
+            const v=document.getElementById('totpPin').value;
+            if (v===expect) location.href='/warmup/speedbump/passkeyenrollment';
+          };
+        </script></body></html>`);
+    }
+    // passkey 注册提示页：带账号块和两个按钮
+    if (url.pathname === '/warmup/speedbump/passkeyenrollment') {
+      return html(`<!doctype html><html><body>
+        <div data-email="${EMAIL}" class="account-chip"><span>${EMAIL}</span></div>
+        <h1>Create a passkey for your Google Account?</h1>
+        <button type="button" id="create">Create a passkey</button>
+        <button type="button" id="later">Not now</button>
+        <script>
+          document.getElementById('create').onclick=()=>{fetch('/warmup/ping?missed=1')};
+          document.getElementById('later').onclick=async()=>{await fetch('/warmup/ping?skipped=1');location.href='/warmup/done'};
+        </script></body></html>`);
+    }
+    if (url.pathname === '/warmup/ping') {
+      if (url.searchParams.get('skipped')) seen.skipped += 1;
+      else seen.missed += 1;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end('{"ok":true}');
+    }
+    if (url.pathname === '/warmup/done') return html('<!doctype html><html><body><h1>My Account</h1></body></html>');
+    res.writeHead(404);
+    res.end();
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(Object.assign(server, { seen }))));
+}
+
+test('扩展驱动：passkey 注册提示页点「Not now」继续，不误点账号块 → warmup_ok', { skip: !findChrome() && '本机没有 Google Chrome' }, async () => {
+  const server = await startSpeedbumpPages(TOTP_SECRET);
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const dir = tempDir();
+  const logs = [];
+  try {
+    const profileDir = path.join(dir, 'profiles', sha16(EMAIL));
+    const res = await extensionBrowserFlow({
+      url: '',
+      warmup: true,
+      warmupUrl: base + '/warmup/login',
+      warmupSuccessRe: /\/warmup\/done$/,
+      email: EMAIL,
+      password: PASSWORD,
+      totpSecret: TOTP_SECRET,
+      profileDir,
+      humanTimeoutMs: 5000,
+      accountTimeoutMs: 45000,
+      log: (_level, _email, msg) => logs.push(msg),
+    });
+    assert.equal(res.status, 'warmup_ok', JSON.stringify(res) + ' ' + logs.join(' | '));
+    assert.equal(server.seen.skipped, 1, '应点 Not now');
+    assert.equal(server.seen.missed, 0, '不应点 Create a passkey');
+    assert.ok(logs.some((l) => l.includes('已跳过提示页')), logs.join(' | '));
+    assert.ok(!logs.some((l) => l.includes('已选择账号')), '不应把账号块当账号选择: ' + logs.join(' | '));
+  } finally {
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

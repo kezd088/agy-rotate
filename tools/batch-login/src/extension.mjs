@@ -333,6 +333,7 @@ export async function extensionBrowserFlow(opts) {
         else if (type === 'chooser_clicked') log('browser', email, '已选择账号');
         else if (type === 'filled_totp') log('browser', email, '已填写两步验证码（本机按密钥计算）');
         else if (type === 'totp_choice_clicked') log('browser', email, `已选择验证方式: ${String(ev.reason || '验证器')}`);
+        else if (type === 'speedbump_skipped') log('browser', email, `已跳过提示页: ${String(ev.reason || '跳过')}`);
         else if (type === 'resumed' && challengeActive) {
           challengeActive = false;
           challengeNotified = false;

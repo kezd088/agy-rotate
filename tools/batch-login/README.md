@@ -71,7 +71,7 @@ node tools/batch-login/login.mjs \
 - 扩展靠 profile 里的「未打包扩展」登记加载：`chrome-seed/` 存了一次在 `chrome://extensions` 手动加载 `extension/` 后的空白 profile 种子（`Local State`、`Default/Preferences`、`Default/Secure Preferences`）。工具每次开账号 profile 前把这三个文件抄进去（已有登记就跳过），真 Chrome 启动即自动加载并启用 `extension/`。未打包扩展 ID 由扩展绝对路径算出（当前路径固定为 `ipngnbjabjdlpnegekaigbokachafhnc`），所以**仓库挪路径后要重新生成 `chrome-seed/`**：用空 profile 开真 Chrome → `chrome://extensions` 开发者模式 → 加载已解压的扩展程序选 `extension/` → 关 Chrome → 把这仨文件拷回 `chrome-seed/`，并把新 ID 填进 `extension/background.js` 的 `AGY_HEADERS`。
 - 扩展与控制服务的通信：控制服务固定监听 `127.0.0.1:43917`，按请求头 `x-agy-extension: <扩展 ID>` 认证（普通网页跨源带不上这个头）；扩展不能每轮改配置，所以端口写死。端口被占用时该账号记失败并提示「可能另一个登录进程正在跑」。
 - 扩展（`extension/`）：`background.js` 经本机控制服务取该账号邮箱密码，`content.js` 在 `accounts.google.com` 页面内用原生 setter 拟人逐字填邮箱/密码、点「下一步」/授权同意；凭据不进仓库也不进日志。
-- 账号配了 `totp_secret` 时：两步验证方式选择页自动点「验证器 App / Authenticator app」，在 `#totpPin` 页用本机按密钥算 6 位码填入提交（等同手机验证器，不联网、不接打码）。遇图片验证码、辅助邮箱、手机确认、设备确认等页面：扩展停手，终端提示本人到浏览器窗口处理，完成后自动继续；不读取辅助邮箱验证码。
+- 账号配了 `totp_secret` 时：两步验证方式选择页自动点「验证器 App / Authenticator app」，在 `#totpPin` 页用本机按密钥算 6 位码填入提交（等同手机验证器，不联网、不接打码）。登录后 Google 若弹 passkey 注册提示页（`/v3/signin/speedbump/passkeyenrollment`），自动点「Not now / 暂不」跳过（不创建通行密钥）。遇图片验证码、辅助邮箱、手机确认、设备确认等页面：扩展停手，终端提示本人到浏览器窗口处理，完成后自动继续；不读取辅助邮箱验证码。
 - 带账号密码的出口代理由本地中转 `src/relay.mjs` 补 `Proxy-Authorization`（Chrome 命令行 `--proxy-server` 不支持认证），并固定 `--disable-http2`（这些代理走 HTTP/2 访问 Google 会挂起）。
 - macOS 上必须带 `--use-mock-keychain`，否则 Chrome 卡在钥匙串授权、网络服务起不来（页面空白）。
 
