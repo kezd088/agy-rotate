@@ -28,7 +28,7 @@ const HELP = `用法: node tools/batch-login/login.mjs --accounts <csv> [选项]
   --server <url>                agy-rotate 看板地址（默认 http://127.0.0.1:18120）
   --admin-password-file <path>  管理员密码文件；或环境变量 AGY_ROTATE_ADMIN_PASSWORD
   --state-dir <path>            状态目录（默认 ~/.config/agy-pool/batch-login）
-  --concurrency <n>             并发账号数 1-3（默认 1）
+  --concurrency <n>             并发账号数 1-3（默认 1；extension 引擎只能 1）
   --only <email,...>            只处理这些邮箱
   --human-timeout <秒>          等本人完成验证的时长（默认 600）
   --account-timeout <秒>        单账号自动流程超时（默认 300）
@@ -41,7 +41,9 @@ const HELP = `用法: node tools/batch-login/login.mjs --accounts <csv> [选项]
   --engine <extension|playwright>  登录驱动（默认 extension：本机真实 Chrome + 登录助手扩展在页面内填表，不用 CDP 驱动登录；playwright 为旧方式）
   --channel <auto|chrome|chromium>  playwright 驱动的浏览器内核（默认 auto）
   --warmup                      首登养号：不连看板、不走 OAuth，用同一 profile 和代理直接登录 accounts.google.com
-  --resume                      默认开启：跳过 success，重试 needs_human / failed / pending
+  --resume                      默认开启：跳过 success 和已 warmup_ok 的（warmup 模式），重试 needs_human / failed / pending
+  --min-retry-hours <小时>      同一账号两次真实登录尝试的最小间隔（默认 24；防止频繁登录伤账号权重）
+  --force                       忽略最小间隔限制，强制重试（确认要试才加）
   -h, --help                    显示帮助
 `;
 
@@ -65,13 +67,16 @@ export function parseArgs(argv) {
     engine: 'extension',
     channel: 'auto',
     warmup: false,
+    force: false,
+    minRetryHours: 24,
     help: false,
   };
   const takesValue = new Set([
     'accounts', 'server', 'admin-password-file', 'state-dir', 'concurrency', 'only',
     'human-timeout', 'account-timeout', 'min-delay', 'max-delay', 'proxy', 'proxies', 'engine', 'channel',
+    'min-retry-hours',
   ]);
-  const bools = new Set(['screenshots', 'dry-run', 'headless', 'warmup', 'resume', 'retry-failed', 'help', 'h']);
+  const bools = new Set(['screenshots', 'dry-run', 'headless', 'warmup', 'resume', 'retry-failed', 'force', 'help', 'h']);
   for (let i = 0; i < argv.length; i++) {
     let arg = argv[i];
     if (!arg.startsWith('--') && arg !== '-h') throw new Error(`未知参数: ${arg}`);
@@ -89,6 +94,7 @@ export function parseArgs(argv) {
       else if (name === 'dry-run') opts.dryRun = true;
       else if (name === 'headless') opts.headless = true;
       else if (name === 'warmup') opts.warmup = true;
+      else if (name === 'force') opts.force = true;
     } else if (takesValue.has(name)) {
       if (val === undefined) {
         if (i + 1 >= argv.length) throw new Error(`${arg} 缺少值`);
@@ -109,6 +115,7 @@ export function parseArgs(argv) {
         case 'proxies': opts.proxies = val; break;
         case 'engine': opts.engine = val; break;
         case 'channel': opts.channel = val; break;
+        case 'min-retry-hours': opts.minRetryHours = Number(val); break;
       }
     } else {
       throw new Error(`未知参数: ${arg}`);
@@ -124,6 +131,12 @@ export function parseArgs(argv) {
   }
   if (!['extension', 'playwright'].includes(opts.engine)) {
     throw new Error('--engine 只能是 extension 或 playwright');
+  }
+  if (opts.engine === 'extension' && opts.concurrency > 1) {
+    throw new Error('--engine extension 一次只能跑一个账号（--concurrency 1）：登录助手扩展共用固定控制端口');
+  }
+  if (!Number.isFinite(opts.minRetryHours) || opts.minRetryHours < 0) {
+    throw new Error('--min-retry-hours 不能为负');
   }
   if (!['auto', 'chrome', 'chromium'].includes(opts.channel)) {
     throw new Error('--channel 只能是 auto、chrome 或 chromium');
@@ -343,11 +356,25 @@ export async function runBatch(opts, { browserFlow, env = process.env, write = (
   }
 
   const candidates = [];
+  const minRetryMs = opts.minRetryHours * 3600 * 1000;
   for (const r of rows) {
     const prev = ledger.get(r.email);
     if (prev?.status === 'success') {
       log('skip', r.email, '已成功，跳过（--resume 默认开启）');
       continue;
+    }
+    if (opts.warmup && prev?.status === 'warmup_ok') {
+      log('skip', r.email, '已首登成功，跳过（要重新养号先改 ledger 或删该条）');
+      continue;
+    }
+    // 同一账号两次真实登录至少隔 minRetryMs（默认 24 小时），防止失败/中断后反复起 Chrome 触发风控
+    if (!opts.force && prev?.lastRun && prev.status !== 'warmup_ok' && minRetryMs > 0) {
+      const elapsed = Date.now() - Date.parse(prev.lastRun);
+      if (Number.isFinite(elapsed) && elapsed >= 0 && elapsed < minRetryMs) {
+        const leftH = ((minRetryMs - elapsed) / 3600000).toFixed(1);
+        log('skip', r.email, `距上次登录尝试不足 ${opts.minRetryHours} 小时（还剩 ${leftH} 小时），跳过；确认要重试加 --force`);
+        continue;
+      }
     }
     candidates.push(r);
   }

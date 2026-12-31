@@ -1,6 +1,9 @@
-// 扩展驱动登录：直接用本机真实 Chrome + 自写的 MV3 登录助手扩展在页面内填表，
+// 扩展驱动登录：直接用本机真实 Google Chrome + 自写的 MV3 登录助手扩展在页面内填表，
 // 不用 Playwright/CDP 驱动登录页（Google 会把自动化驱动的浏览器判为不安全并拒绝登录）。
-// 带认证的出口代理走本地中转补 Proxy-Authorization；遇验证码/两步验证停下等本人。
+// 真 Chrome 159 起命令行 --load-extension 已被忽略，改为在账号 profile 里预置「未打包扩展」
+// 登记（chrome-seed/ 三个文件，来自一次手动在 chrome://extensions 加载扩展后的空白 profile），
+// 每次开新 profile 前把种子抄进去，Chrome 启动即自动加载并启用本扩展。
+// 带认证的出口代理走本地中转补 Proxy-Authorization；遇验证码/设备确认停下等本人。
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
@@ -13,87 +16,78 @@ import { WARMUP_URL, WARMUP_SUCCESS_RE, parseProxy, sanitizeUrl } from './browse
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const EXT_SRC = path.resolve(__dirname, '..', 'extension');
+// 扩展 background 里写死的本机控制端口（固定端口才能不靠改写扩展目录里的配置）
+export const CONTROL_PORT = 43917;
+const CHROME_SEED_DIR = path.resolve(__dirname, '..', 'chrome-seed');
+const SEED_FILES = ['Local State', path.join('Default', 'Preferences'), path.join('Default', 'Secure Preferences')];
 
-function playwrightCacheRoots() {
-  const roots = [];
-  if (process.env.PLAYWRIGHT_BROWSERS_PATH) roots.push(process.env.PLAYWRIGHT_BROWSERS_PATH);
-  if (process.platform === 'darwin') roots.push(path.join(process.env.HOME || '', 'Library', 'Caches', 'ms-playwright'));
-  else if (process.platform === 'win32') roots.push(path.join(process.env.LOCALAPPDATA || '', 'ms-playwright'));
-  else roots.push(path.join(process.env.HOME || '', '.cache', 'ms-playwright'));
-  return roots;
-}
-
-// Playwright 安装的 Chrome for Testing：能命令行加载扩展，且不是商店版 Chrome（159 起商店版明确忽略 --load-extension）。
-function findChromeForTesting() {
-  const rel = {
-    darwin: ['chrome-mac-arm64', 'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing'],
-    linux: ['chrome-linux64', 'chrome'],
-    win32: ['chrome-win64', 'chrome.exe'],
-  }[process.platform];
-  if (!rel) return '';
-  const hits = [];
-  for (const root of playwrightCacheRoots()) {
-    let dirs = [];
-    try { dirs = fs.readdirSync(root); } catch { continue; }
-    for (const d of dirs) {
-      if (!/^chromium-\d+$/.test(d)) continue;
-      const p = path.join(root, d, ...rel);
-      if (fs.existsSync(p)) hits.push({ ver: Number(d.split('-')[1]), p });
-    }
-  }
-  hits.sort((a, b) => b.ver - a.ver);
-  const candidate = hits[0]?.p || '';
-  // Playwright 在 Linux 上的目录名有时是 chrome-linux
-  if (!candidate && process.platform === 'linux') {
-    for (const root of playwrightCacheRoots()) {
-      let dirs = [];
-      try { dirs = fs.readdirSync(root); } catch { continue; }
-      for (const d of dirs) {
-        if (!/^chromium-\d+$/.test(d)) continue;
-        const p = path.join(root, d, 'chrome-linux', 'chrome');
-        if (fs.existsSync(p)) hits.push({ ver: Number(d.split('-')[1]), p });
-      }
-    }
-    hits.sort((a, b) => b.ver - a.ver);
-    if (hits[0]?.p) return hits[0].p;
-  }
-  return candidate;
+// 未打包扩展的 ID 规则：扩展绝对路径 sha256 前 32 位十六进制，0-f 依次映射到 a-p
+export function extensionIdForPath(dir) {
+  const hex = crypto.createHash('sha256').update(path.resolve(dir)).digest('hex').slice(0, 32);
+  return hex.replace(/[0-9a-f]/g, (c) => String.fromCharCode(97 + parseInt(c, 16)));
 }
 
 export function findChrome(explicit = '') {
   const candidates = explicit
     ? [explicit]
-    : [
-        // 优先能加载命令行扩展的 Chrome for Testing；商店版 Chrome 作为兜底
-        findChromeForTesting(),
-        ...(process.platform === 'darwin'
-          ? [
-              '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-              path.join(process.env.HOME || '', 'Applications/Google Chrome.app/Contents/MacOS/Google Chrome'),
-            ]
-          : process.platform === 'win32'
-            ? [
-                path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Google\\Chrome\\Application\\chrome.exe'),
-                path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Google\\Chrome\\Application\\chrome.exe'),
-              ]
-            : ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser']),
-      ];
+    : process.platform === 'darwin'
+      ? [
+          '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+          path.join(process.env.HOME || '', 'Applications/Google Chrome.app/Contents/MacOS/Google Chrome'),
+        ]
+      : process.platform === 'win32'
+        ? [
+            path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Google\\Chrome\\Application\\chrome.exe'),
+            path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Google\\Chrome\\Application\\chrome.exe'),
+          ]
+        : ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable'];
   return candidates.find((p) => p && fs.existsSync(p)) || '';
+}
+
+function profileHasExtension(profileDir, extId) {
+  try {
+    const sp = JSON.parse(fs.readFileSync(path.join(profileDir, 'Default', 'Secure Preferences'), 'utf8'));
+    const e = sp?.extensions?.settings?.[extId];
+    return !!(e && path.resolve(e.path || '') === EXT_SRC && (!e.disable_reasons || e.disable_reasons.length === 0));
+  } catch {
+    return false;
+  }
+}
+
+// 新 profile 或还没登记本扩展的 profile：抄入种子，让真 Chrome 启动时自动加载扩展
+function seedProfile(profileDir, extId) {
+  if (profileHasExtension(profileDir, extId)) return;
+  const missing = SEED_FILES.filter((f) => !fs.existsSync(path.join(CHROME_SEED_DIR, f)));
+  if (missing.length) throw new Error(`缺少扩展种子文件: ${missing.join(', ')}（目录 ${CHROME_SEED_DIR}）`);
+  for (const f of SEED_FILES) {
+    const dest = path.join(profileDir, f);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(path.join(CHROME_SEED_DIR, f), dest);
+  }
 }
 
 function killStaleProfileChrome(profileDir) {
   if (process.platform === 'win32') return;
-  try {
-    const out = execFileSync('pgrep', ['-f', `user-data-dir=${profileDir}`], { encoding: 'utf8' });
-    for (const line of out.split('\n')) {
-      const pid = Number(line.trim());
-      if (pid && pid !== process.pid) {
-        try { process.kill(pid, 'SIGTERM'); } catch { /* 忽略 */ }
-      }
+  const findPids = () => {
+    try {
+      return execFileSync('pgrep', ['-f', `user-data-dir=${profileDir}`], { encoding: 'utf8' })
+        .split('\n')
+        .map((l) => Number(l.trim()))
+        .filter((pid) => pid && pid !== process.pid);
+    } catch {
+      return []; // 没有残留进程
     }
-  } catch {
-    // 没有残留进程
+  };
+  const pids = findPids();
+  if (!pids.length) return;
+  for (const pid of pids) { try { process.kill(pid, 'SIGTERM'); } catch { /* 忽略 */ } }
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline) {
+    if (!findPids().length) return;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
   }
+  for (const pid of findPids()) { try { process.kill(pid, 'SIGKILL'); } catch { /* 忽略 */ } }
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
 }
 
 function clearProfileLocks(profileDir) {
@@ -128,15 +122,21 @@ function viewSummary(view, withText) {
   return parts.join('；') || '(无)';
 }
 
-function startControlServer({ token, email, password, totpSecret, warmup, warmupSuccessRe, onEvent, onJob }) {
+function startControlServer({ expectedId, email, password, totpSecret, warmup, warmupSuccessRe, onEvent, onJob }) {
   let active = true;
+  const expectedOrigin = `chrome-extension://${expectedId}`;
   const server = http.createServer(async (req, res) => {
-    const u = new URL(req.url, 'http://127.0.0.1');
-    if (u.searchParams.get('token') !== token) {
+    // 扩展 service worker 的 GET 不带 Origin，统一认扩展自定义请求头（普通网页跨源带不上这个头）；
+    // 有 Origin 时也必须是本扩展来源。
+    const origin = req.headers.origin;
+    const allowed = req.headers['x-agy-extension'] === expectedId && (!origin || origin === expectedOrigin);
+    if (!allowed) {
+      if (process.env.AGY_CHROME_DEBUG) console.error(`[ctrl] 拒绝来源: header=${req.headers['x-agy-extension']} origin=${origin}（期望 ${expectedId}）`);
       res.writeHead(403);
       res.end();
       return;
     }
+    const u = new URL(req.url, 'http://127.0.0.1');
     if (req.method === 'GET' && u.pathname === '/job') {
       onJob();
       const payload = {
@@ -188,8 +188,11 @@ function startControlServer({ token, email, password, totpSecret, warmup, warmup
     res.end();
   });
   return new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
+    server.once('error', (e) => {
+      if (e && e.code === 'EADDRINUSE') reject(new Error(`控制端口 ${CONTROL_PORT} 被占用：可能另一个登录进程正在跑，等它结束再试`));
+      else reject(e);
+    });
+    server.listen(CONTROL_PORT, '127.0.0.1', () => {
       resolve({
         port: server.address().port,
         deactivate: () => { active = false; },
@@ -216,18 +219,24 @@ export async function extensionBrowserFlow(opts) {
     chromePath,
   } = opts;
 
-  const chrome = findChrome(chromePath);
+  const chrome = findChrome(chromePath || process.env.AGY_CHROME_PATH || '');
   if (!chrome) return { status: 'failed', reason: '找不到本机 Google Chrome' };
 
   const startUrl = warmup ? warmupUrl : url;
   if (!startUrl) return { status: 'failed', reason: '缺少登录地址' };
 
   fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
-  const token = crypto.randomBytes(24).toString('hex');
+  const extId = extensionIdForPath(EXT_SRC);
+  try {
+    seedProfile(profileDir, extId);
+  } catch (e) {
+    return { status: 'failed', reason: String((e && e.message) || e) };
+  }
+
   const events = [];
   let jobSeen = false;
   const control = await startControlServer({
-    token,
+    expectedId: extId,
     email: email || '',
     password: password || '',
     totpSecret: totpSecret || '',
@@ -240,11 +249,14 @@ export async function extensionBrowserFlow(opts) {
         log('browser', email, '登录助手扩展已连接');
       }
     },
-  });
+  }).catch((e) => ({ error: e }));
+
+  if (!control || control.error) {
+    return { status: 'failed', reason: String((control && control.error && control.error.message) || control.error || '控制服务启动失败') };
+  }
 
   let relay = null;
   let child = null;
-  const extDir = path.join(profileDir, 'extension');
   try {
     let proxyArg = '';
     if (proxyUrl) {
@@ -253,21 +265,11 @@ export async function extensionBrowserFlow(opts) {
       proxyArg = `http://127.0.0.1:${relay.port}`;
     }
 
-    fs.rmSync(extDir, { recursive: true, force: true });
-    fs.cpSync(EXT_SRC, extDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(extDir, 'config.js'),
-      `self.__AGY_CONTROL__ = ${JSON.stringify({ base: `http://127.0.0.1:${control.port}`, token })};\n`,
-      { mode: 0o600 },
-    );
-
     killStaleProfileChrome(profileDir);
     clearProfileLocks(profileDir);
 
     const args = [
       `--user-data-dir=${profileDir}`,
-      `--load-extension=${extDir}`,
-      `--disable-extensions-except=${extDir}`,
       '--no-first-run',
       '--no-default-browser-check',
       // macOS 上不给 mock keychain 会卡在钥匙串授权，网络服务起不来（页面一直空白）
@@ -276,8 +278,8 @@ export async function extensionBrowserFlow(opts) {
       '--start-maximized',
       '--disable-session-crashed-bubble',
       '--hide-crash-restore-bubble',
-      // Chrome 137+ 默认忽略命令行 --load-extension，这里显式放开；同时关掉会话恢复弹窗
-      '--disable-features=InfiniteSessionRestore,DisableLoadExtensionCommandLineSwitch',
+      // 关掉会话恢复弹窗（扩展由 profile 登记加载，不再依赖已被移除的 --load-extension）
+      '--disable-features=InfiniteSessionRestore',
       // 出口代理走 HTTP/2 访问 Google 会挂起，固定用 HTTP/1.1
       '--disable-http2',
       '--disable-quic',
@@ -285,6 +287,7 @@ export async function extensionBrowserFlow(opts) {
       ...(proxyArg ? [`--proxy-server=${proxyArg}`] : []),
       startUrl,
     ];
+    const launchedAt = Date.now();
     child = spawn(chrome, args, {
       stdio: process.env.AGY_CHROME_DEBUG === '1' ? ['ignore', 'ignore', 'inherit'] : 'ignore',
       detached: process.platform !== 'win32',
@@ -298,6 +301,7 @@ export async function extensionBrowserFlow(opts) {
     let accountDeadline = Date.now() + accountTimeoutMs;
     let humanDeadline = 0;
     let lastLoginPoll = 0;
+    let warnedNoExt = false;
 
     while (true) {
       if (signal?.aborted) return { status: 'interrupted', reason: '收到中断' };
@@ -339,6 +343,11 @@ export async function extensionBrowserFlow(opts) {
 
       if (exited) return { status: 'failed', reason: '浏览器已关闭' };
 
+      if (!jobSeen && !warnedNoExt && Date.now() - launchedAt > 20000) {
+        warnedNoExt = true;
+        log('warn', email, '扩展 20 秒未连接：确认本机 Chrome 能加载 chrome-seed 登记的扩展（扩展目录位置变动后需重新生成种子）');
+      }
+
       if (loginCheck && !warmup) {
         const now = Date.now();
         if (now - lastLoginPoll > 1000) {
@@ -373,6 +382,5 @@ export async function extensionBrowserFlow(opts) {
     await stopChrome(child);
     await control.close();
     if (relay) await relay.close();
-    try { fs.rmSync(extDir, { recursive: true, force: true }); } catch { /* 忽略 */ }
   }
 }

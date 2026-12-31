@@ -1,6 +1,6 @@
 # 批量登录工具（tools/batch-login）
 
-用本机 Chrome 逐个账号走完 Google OAuth 授权，把账号加进 agy-rotate 号池。默认驱动是「真实 Chrome（Chrome for Testing）+ 登录助手扩展」在页面内填表，不用 Playwright/CDP 驱动登录页（Google 会拒绝自动化驱动的浏览器）；旧的 Playwright 方式用 `--engine playwright`。令牌由 agy-rotate 自己接收，本工具不读取、不打印、不保存任何 access/refresh token。
+用本机 Chrome 逐个账号走完 Google OAuth 授权，把账号加进 agy-rotate 号池。默认驱动是「本机真实 Google Chrome + 登录助手扩展」在页面内填表，不用 Playwright/CDP 驱动登录页（Google 会拒绝自动化驱动的浏览器）；旧的 Playwright 方式用 `--engine playwright`。令牌由 agy-rotate 自己接收，本工具不读取、不打印、不保存任何 access/refresh token。
 
 遇到验证码、二次验证、设备确认、账号恢复等页面时**不会绕过**：工具在终端打印提示并保持该账号的浏览器窗口打开，等本人在窗口里处理完，工具自动继续；超过 `--human-timeout` 仍未完成记 `needs_human`。
 
@@ -57,17 +57,21 @@ node tools/batch-login/login.mjs \
 | `--min-delay` / `--max-delay` | 账号间随机间隔，默认 5 / 15 秒 |
 | `--admin-password-file <path>` | 看板开启管理员登录时读密码文件（也可用环境变量 `AGY_ROTATE_ADMIN_PASSWORD`） |
 | `--headless` | 无头模式（默认 headed，便于本人接管验证码） |
-| `--engine <extension\|playwright>` | 登录驱动，默认 `extension`：Chrome for Testing + 自写扩展 `extension/` 在 Google 页面内填表，不用 CDP 驱动登录；`playwright` 为旧方式（真实 Google 会拒） |
+| `--engine <extension\|playwright>` | 登录驱动，默认 `extension`：本机真实 Chrome + 自写扩展 `extension/` 在 Google 页面内填表，不用 CDP 驱动登录；`playwright` 为旧方式（真实 Google 会拒） |
+| `--min-retry-hours <小时>` | 同一账号两次真实登录尝试的最小间隔，默认 24 小时（防频繁起 Chrome 伤账号权重） |
+| `--force` | 忽略上面的间隔限制强制重试；确认要试再加 |
 | `--channel <auto\|chrome\|chromium>` | 仅 `--engine playwright` 用：浏览器内核，默认 `auto` |
 | `--warmup` | 首登养号：不连看板、不走 OAuth，用同一 profile 和代理直接登录 `accounts.google.com` |
 
-运行中断或失败后再跑同一条命令即可：`success` 的跳过，`needs_human` / `failed` / 待处理的重试。按 Ctrl+C 会关闭浏览器并保存 ledger。
+运行中断或失败后再跑同一条命令即可：`success` 的跳过；`needs_human` / `failed` / 待处理的重试，但受 `--min-retry-hours` 间隔保护，冷却期内直接跳过（加 `--force` 才试）。按 Ctrl+C 会关闭浏览器并保存 ledger。`--engine extension` 一次只能跑一个账号（固定控制端口 43917）。
 
 ## 登录驱动（默认 `extension`）
 
-- 商店版 Google Chrome 159 起直接忽略命令行 `--load-extension`（日志：`--load-extension is not allowed in Google Chrome, ignoring.`），所以默认用 Playwright 缓存的 **Chrome for Testing**（`~/Library/Caches/ms-playwright/chromium-*/.../Google Chrome for Testing.app`，没有就跑一次 `npx playwright install chromium`），也可以用环境变量 `AGY_CHROME_PATH` 指定。
-- 扩展（`extension/`）由工具在账号 profile 下的临时目录生成：`background.js` 经带随机令牌的本机控制服务（127.0.0.1）取该账号邮箱密码，`content.js` 在 `accounts.google.com` 页面内用原生 setter 拟人逐字填邮箱/密码、点「下一步」/授权同意；凭据不进仓库也不进日志。
-- 遇验证码、两步验证、辅助邮箱、设备确认等页面：扩展停手，终端提示本人到浏览器窗口处理，完成后自动继续；**不自动填 TOTP、不读取辅助邮箱验证码**。
+- 用本机真实 Google Chrome（`/Applications/Google Chrome.app`，`AGY_CHROME_PATH` 可指定别的路径）。Chrome 159 起命令行 `--load-extension` 被忽略（日志：`--load-extension is not allowed in Google Chrome, ignoring.`），不再用 Chrome for Testing（测试版权重低）。
+- 扩展靠 profile 里的「未打包扩展」登记加载：`chrome-seed/` 存了一次在 `chrome://extensions` 手动加载 `extension/` 后的空白 profile 种子（`Local State`、`Default/Preferences`、`Default/Secure Preferences`）。工具每次开账号 profile 前把这三个文件抄进去（已有登记就跳过），真 Chrome 启动即自动加载并启用 `extension/`。未打包扩展 ID 由扩展绝对路径算出（当前路径固定为 `ipngnbjabjdlpnegekaigbokachafhnc`），所以**仓库挪路径后要重新生成 `chrome-seed/`**：用空 profile 开真 Chrome → `chrome://extensions` 开发者模式 → 加载已解压的扩展程序选 `extension/` → 关 Chrome → 把这仨文件拷回 `chrome-seed/`，并把新 ID 填进 `extension/background.js` 的 `AGY_HEADERS`。
+- 扩展与控制服务的通信：控制服务固定监听 `127.0.0.1:43917`，按请求头 `x-agy-extension: <扩展 ID>` 认证（普通网页跨源带不上这个头）；扩展不能每轮改配置，所以端口写死。端口被占用时该账号记失败并提示「可能另一个登录进程正在跑」。
+- 扩展（`extension/`）：`background.js` 经本机控制服务取该账号邮箱密码，`content.js` 在 `accounts.google.com` 页面内用原生 setter 拟人逐字填邮箱/密码、点「下一步」/授权同意；凭据不进仓库也不进日志。
+- 账号配了 `totp_secret` 时：两步验证方式选择页自动点「验证器 App / Authenticator app」，在 `#totpPin` 页用本机按密钥算 6 位码填入提交（等同手机验证器，不联网、不接打码）。遇图片验证码、辅助邮箱、手机确认、设备确认等页面：扩展停手，终端提示本人到浏览器窗口处理，完成后自动继续；不读取辅助邮箱验证码。
 - 带账号密码的出口代理由本地中转 `src/relay.mjs` 补 `Proxy-Authorization`（Chrome 命令行 `--proxy-server` 不支持认证），并固定 `--disable-http2`（这些代理走 HTTP/2 访问 Google 会挂起）。
 - macOS 上必须带 `--use-mock-keychain`，否则 Chrome 卡在钥匙串授权、网络服务起不来（页面空白）。
 
@@ -84,7 +88,7 @@ node tools/batch-login/login.mjs \
 
 - 不开看板、不调 `/api/login`，用该账号已有的独立 profile（`profiles/<邮箱哈希>/`）和固定代理打开 `https://accounts.google.com/ServiceLogin?continue=https://myaccount.google.com/`，填邮箱密码后落到 `myaccount.google.com` 记 `warmup_ok`。
 - 遇到验证码/二次验证同样停下等本人，完成后自动继续。
-- `warmup_ok` 的账号再跑 `--warmup` 会重新处理（可反复养号）；之后跑正式命令走 OAuth 入池。
+- `warmup_ok` 的账号再跑 `--warmup` 会跳过；之后跑正式命令走 OAuth 入池（复用已登录的 profile，不再重新输密码）。
 - 代理要固定到号：在 `accounts.csv` 的 `proxy_url` 列填该号要用的那条，别只靠代理表按顺序轮流分配，以后增删账号会错位。
 
 ## 认证模式（自动适配）
@@ -94,6 +98,6 @@ node tools/batch-login/login.mjs \
 
 ## 需要真号验证的部分
 
-自动化测试全部用本地 fixture（Playwright Chromium / Chrome for Testing + 本地假看板/假 Google 页面）验证。
+自动化测试全部用本地 fixture（Playwright Chromium / 真实 Chrome + `chrome-seed/` + 本地假看板/假 Google 页面）验证。
 
-2026-12-31 用测试号实测 `--engine extension --warmup`：Chrome for Testing + 扩展跑过 Google 的浏览器检查，自动填完邮箱和密码，停在 `accounts.google.com/v3/signin/challenge/dp`（两步验证/设备确认）等本人处理，按设计不自动填验证码。
+2026-12-31 真号只跑过 Chrome for Testing 的版本（已弃用）；真实 Chrome + `chrome-seed/` + 自动 TOTP 到 `warmup_ok` 只在本机假页 e2e 验过，尚未在真号上验证。

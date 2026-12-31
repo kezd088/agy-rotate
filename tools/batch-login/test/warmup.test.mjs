@@ -78,7 +78,7 @@ test('--warmup 首登养号：真实 Chromium 普通登录 Google 页面，落�
   }
 });
 
-test('--warmup：不连看板，走 warmup 流程并记 warmup_ok；再跑 --warmup 会重新处理', async () => {
+test('--warmup：不连看板，走 warmup 流程并记 warmup_ok；再跑 --warmup 跳过已成功的', async () => {
   const dir = tempDir();
   try {
     const accounts = writeAccountsCsv(dir, ['email', 'password'], [
@@ -104,8 +104,45 @@ test('--warmup：不连看板，走 warmup 流程并记 warmup_ok；再跑 --war
     const ledger = JSON.parse(fs.readFileSync(path.join(dir, 'state', 'ledger.json'), 'utf8'));
     assert.equal(ledger[EMAIL].status, 'warmup_ok');
 
-    const res2 = await runBatch(opts, { write: () => {}, browserFlow: async () => ({ status: 'warmup_ok' }) });
-    assert.equal(res2.results.length, 1, 'warmup_ok 不应被跳过，可重复养号');
+    let calls = 0;
+    const out2 = [];
+    const res2 = await runBatch(opts, {
+      write: (l) => out2.push(l),
+      browserFlow: async () => { calls += 1; return { status: 'warmup_ok' }; },
+    });
+    assert.equal(calls, 0, 'warmup_ok 不应再起浏览器');
+    assert.equal(res2.results, undefined);
+    assert.ok(out2.join('\n').includes('已首登成功'), out2.join('\n'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('冷却：失败的账号默认 24 小时内不重跑，--force 或把间隔调小才重试', async () => {
+  const dir = tempDir();
+  try {
+    const accounts = writeAccountsCsv(dir, ['email', 'password'], [
+      { email: EMAIL, password: PASSWORD },
+    ]);
+    const base = ['--accounts', accounts, '--state-dir', path.join(dir, 'state'), '--warmup', '--min-delay', '0', '--max-delay', '0'];
+    let calls = 0;
+    const flow = async () => { calls += 1; return { status: 'failed', reason: 'account_timeout' }; };
+    await runBatch(parseArgs(base), { write: () => {}, browserFlow: flow });
+    assert.equal(calls, 1);
+
+    const out = [];
+    const res2 = await runBatch(parseArgs(base), { write: (l) => out.push(l), browserFlow: flow });
+    assert.equal(calls, 1, '冷却期内不应再起浏览器');
+    assert.equal(res2.results, undefined);
+    assert.ok(out.join('\n').includes('不足 24 小时'), out.join('\n'));
+
+    const res3 = await runBatch(parseArgs([...base, '--force']), { write: () => {}, browserFlow: flow });
+    assert.equal(calls, 2, '--force 应强制重试');
+    assert.equal(res3.results[0].status, 'failed');
+
+    const res4 = await runBatch(parseArgs([...base, '--min-retry-hours', '0']), { write: () => {}, browserFlow: flow });
+    assert.equal(calls, 3, '间隔设为 0 应允许立即重试');
+    assert.equal(res4.results[0].status, 'failed');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

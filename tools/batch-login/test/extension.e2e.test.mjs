@@ -7,6 +7,7 @@ import path from 'node:path';
 import { startProxyRelay } from '../src/relay.mjs';
 import { extensionBrowserFlow, findChrome } from '../src/extension.mjs';
 import { sha16 } from '../src/browser.mjs';
+import { totpCode } from '../src/totp.mjs';
 import { tempDir } from './helpers.mjs';
 
 const EMAIL = 'warmup-ext@example.test';
@@ -161,6 +162,124 @@ test('扩展驱动：真实 Chrome + 登录助手扩展在页面内填表，落�
     });
     assert.equal(res.status, 'warmup_ok', JSON.stringify(res));
     assert.ok(fs.existsSync(profileDir));
+  } finally {
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// RFC 6238 测试向量用的 base32 密钥（非真实账号）
+const TOTP_SECRET = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+
+function startTotpPages(secret) {
+  const seen = { choiceClicked: 0, codesTried: [] };
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const html = (body) => {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(body);
+    };
+    if (url.pathname === '/warmup/login') {
+      return html(`<!doctype html><html><body>
+        <input id="identifierId" type="email" name="identifier" autocomplete="username">
+        <button id="identifierNext" type="button">Next</button>
+        <script>
+          document.getElementById('identifierNext').onclick = () => {
+            location.href = '/warmup/pass?email=' + encodeURIComponent(document.getElementById('identifierId').value);
+          };
+        </script></body></html>`);
+    }
+    if (url.pathname === '/warmup/pass') {
+      return html(`<!doctype html><html><body><div id="msg"></div>
+        <input type="password" name="Passwd" id="Passwd" autocomplete="current-password">
+        <button id="passwordNext" type="button">Next</button>
+        <script>
+          document.getElementById('passwordNext').onclick = () => {
+            if (document.getElementById('Passwd').value === ${JSON.stringify(PASSWORD)}) location.href = '/warmup/totpchoice';
+            else document.getElementById('msg').textContent = 'Wrong password';
+          };
+        </script></body></html>`);
+    }
+    // 两步验证方式选择页：一列可选方式，其中一项是「验证器 App」
+    if (url.pathname === '/warmup/totpchoice') {
+      return html(`<!doctype html><html><body><h1>Verify it's you</h1>
+        <ul>
+          <li><button type="button" id="sms">Text message</button></li>
+          <li><button type="button" id="auth">Authenticator app</button></li>
+        </ul>
+        <script>
+          document.getElementById('auth').onclick = () => {
+            fetch('/warmup/ping?choice=1').finally(() => { location.href = '/warmup/totp'; });
+          };
+        </script></body></html>`);
+    }
+    // 验证码输入页：只接受本机按同一密钥算出的 6 位码（容一个时间窗）
+    if (url.pathname === '/warmup/totp') {
+      return html(`<!doctype html><html><body><div id="msg"></div>
+        <input id="totpPin" name="totpPin" type="tel" autocomplete="one-time-code">
+        <button id="totpNext" type="button">Next</button>
+        <script>
+          document.getElementById('totpNext').onclick = async () => {
+            const code = document.getElementById('totpPin').value;
+            await fetch('/warmup/check?code=' + encodeURIComponent(code));
+            const r = await fetch('/warmup/check?peek=1');
+            const { ok } = await r.json();
+            if (ok) location.href = '/warmup/done';
+            else document.getElementById('msg').textContent = 'Wrong code';
+          };
+        </script></body></html>`);
+    }
+    if (url.pathname === '/warmup/ping') {
+      seen.choiceClicked += 1;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end('{"ok":true}');
+    }
+    if (url.pathname === '/warmup/check') {
+      if (url.searchParams.get('code')) {
+        const code = url.searchParams.get('code');
+        seen.codesTried.push(code);
+        const now = Date.now();
+        // 允许当前和相邻两个时间窗的码（测试跑过窗口边界时不误判）
+        seen.ok = [totpCode(secret, { at: now - 30000 }), totpCode(secret, { at: now }), totpCode(secret, { at: now + 30000 })].includes(code);
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ ok: !!seen.ok }));
+    }
+    if (url.pathname === '/warmup/done') {
+      return html('<!doctype html><html><body><h1>My Account</h1></body></html>');
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(Object.assign(server, { seen }))));
+}
+
+test('扩展驱动：选中「验证器 App」→ 本机按密钥算 6 位码填入提交 → warmup_ok', { skip: !findChrome() && '本机没有 Google Chrome' }, async () => {
+  const server = await startTotpPages(TOTP_SECRET);
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const dir = tempDir();
+  const logs = [];
+  try {
+    const profileDir = path.join(dir, 'profiles', sha16(EMAIL));
+    const res = await extensionBrowserFlow({
+      url: '',
+      warmup: true,
+      warmupUrl: base + '/warmup/login',
+      warmupSuccessRe: /\/warmup\/done$/,
+      email: EMAIL,
+      password: PASSWORD,
+      totpSecret: TOTP_SECRET,
+      profileDir,
+      humanTimeoutMs: 5000,
+      accountTimeoutMs: 45000,
+      log: (_level, _email, msg) => logs.push(msg),
+    });
+    assert.equal(res.status, 'warmup_ok', JSON.stringify(res) + ' ' + logs.join(' | '));
+    assert.equal(server.seen.choiceClicked, 1, '应点击验证器 App 选项');
+    assert.equal(server.seen.codesTried.length, 1, '应只提交一次验证码');
+    assert.match(server.seen.codesTried[0], /^\d{6}$/);
+    assert.ok(logs.some((l) => l.includes('已选择验证方式')), logs.join(' | '));
+    assert.ok(logs.some((l) => l.includes('已填写两步验证码')), logs.join(' | '));
   } finally {
     server.close();
     fs.rmSync(dir, { recursive: true, force: true });
