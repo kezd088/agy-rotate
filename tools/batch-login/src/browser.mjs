@@ -111,6 +111,10 @@ const DISABLED_RE = /account (has been )?disabled|your account was disabled|账�
 const CONSENT_URL_RE = /(oauth2|signin\/oauth|\/consent)/i;
 const CONSENT_TEXT_RE = /wants to access your google account|想要访问您的 ?google ?账号|要访问您的 ?google ?账号|wants to access your account/i;
 
+// 首登养号：不走第三方 OAuth，直接做一次普通 Google 登录，落在我的账号页即算成功。
+export const WARMUP_URL = 'https://accounts.google.com/ServiceLogin?hl=en&continue=https://myaccount.google.com/';
+export const WARMUP_SUCCESS_RE = /^https:\/\/myaccount\.google\.com(\/|$)/i;
+
 function sleep(ms, signal) {
   return new Promise((resolve) => {
     if (signal?.aborted) return resolve();
@@ -193,7 +197,13 @@ export async function defaultBrowserFlow(opts) {
     screenshots = false, screenshotDir,
     log = () => {}, signal, registerContext,
     chromium: chromiumOverride,
+    warmup = false,
+    warmupUrl = WARMUP_URL,
+    warmupSuccessRe = WARMUP_SUCCESS_RE,
   } = opts;
+
+  const startUrl = warmup ? warmupUrl : url;
+  const isWarmupDone = (currentUrl) => warmup && warmupSuccessRe.test(currentUrl);
 
   let chromium = chromiumOverride;
   if (!chromium) {
@@ -218,7 +228,7 @@ export async function defaultBrowserFlow(opts) {
     page.setDefaultTimeout(5000);
     let automationDeadline = Date.now() + accountTimeoutMs;
     try {
-      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: Math.min(30000, accountTimeoutMs) });
+      await page.goto(startUrl, { waitUntil: 'domcontentloaded', timeout: Math.min(30000, accountTimeoutMs) });
     } catch (err) {
       if (!signal?.aborted) {
         return { status: 'failed', reason: `打开登录页失败: ${err?.name || 'error'}` };
@@ -237,6 +247,10 @@ export async function defaultBrowserFlow(opts) {
       if (currentUrl.includes('/oauth-callback')) {
         log('browser', email, '已到授权回调页');
         return { status: 'callback' };
+      }
+      if (isWarmupDone(currentUrl)) {
+        log('success', email, '首登完成（普通登录 Google 正常）');
+        return { status: 'warmup_ok' };
       }
 
       let text = '';
@@ -347,6 +361,10 @@ export async function defaultBrowserFlow(opts) {
             return shot ? { status: 'needs_human', reason: '等待验证时页面被关闭', screenshot: shot } : { status: 'needs_human', reason: '等待验证时页面被关闭' };
           }
           if (curUrl.includes('/oauth-callback')) return { status: 'callback' };
+          if (isWarmupDone(curUrl)) {
+            log('success', email, '首登完成（普通登录 Google 正常）');
+            return { status: 'warmup_ok' };
+          }
           const pwd = await firstVisible(page, ['input[type=password]', 'input[name=Passwd]']);
           const emailIn = pwd ? null : await firstVisible(page, ['input[type=email]', '#identifierId']);
           const cons = CONSENT_TEXT_RE.test(curText) || (CONSENT_URL_RE.test(curUrl.toLowerCase()) && /allow|continue|允许|继续/i.test(curText));

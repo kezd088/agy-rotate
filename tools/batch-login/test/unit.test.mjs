@@ -51,6 +51,8 @@ test('参数解析：默认值与校验', () => {
   assert.equal(o.humanTimeout, 600);
   assert.equal(o.accountTimeout, 300);
   assert.equal(o.headless, false);
+  assert.equal(o.warmup, false);
+  assert.equal(parseArgs(['--accounts', 'a.csv', '--warmup']).warmup, true);
   assert.deepEqual(parseArgs(['--accounts=a.csv', '--only', 'a@x.com,b@x.com', '--concurrency=3']).only, ['a@x.com', 'b@x.com']);
   assert.throws(() => parseArgs(['--accounts', 'a.csv', '--concurrency', '4']), /1 到 3/);
   assert.throws(() => parseArgs(['--accounts', 'a.csv', '--min-delay', '10', '--max-delay', '5']), /不能小于/);

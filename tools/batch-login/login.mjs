@@ -37,6 +37,7 @@ const HELP = `用法: node tools/batch-login/login.mjs --accounts <csv> [选项]
   --proxies <path>              代理表（每行一个 http(s)://user:pass@host:port），按账号顺序分配；CSV 的 proxy_url 列优先
   --proxy <url>                 全局代理（前面的优先）
   --headless                    无头模式（默认 headed，便于本人接管验证码）
+  --warmup                      首登养号：不连看板、不走 OAuth，用同一 profile 和代理直接登录 accounts.google.com
   --resume                      默认开启：跳过 success，重试 needs_human / failed / pending
   -h, --help                    显示帮助
 `;
@@ -58,13 +59,14 @@ export function parseArgs(argv) {
     proxy: '',
     proxies: '',
     headless: false,
+    warmup: false,
     help: false,
   };
   const takesValue = new Set([
     'accounts', 'server', 'admin-password-file', 'state-dir', 'concurrency', 'only',
     'human-timeout', 'account-timeout', 'min-delay', 'max-delay', 'proxy', 'proxies',
   ]);
-  const bools = new Set(['screenshots', 'dry-run', 'headless', 'resume', 'retry-failed', 'help', 'h']);
+  const bools = new Set(['screenshots', 'dry-run', 'headless', 'warmup', 'resume', 'retry-failed', 'help', 'h']);
   for (let i = 0; i < argv.length; i++) {
     let arg = argv[i];
     if (!arg.startsWith('--') && arg !== '-h') throw new Error(`未知参数: ${arg}`);
@@ -81,6 +83,7 @@ export function parseArgs(argv) {
       else if (name === 'screenshots') opts.screenshots = true;
       else if (name === 'dry-run') opts.dryRun = true;
       else if (name === 'headless') opts.headless = true;
+      else if (name === 'warmup') opts.warmup = true;
     } else if (takesValue.has(name)) {
       if (val === undefined) {
         if (i + 1 >= argv.length) throw new Error(`${arg} 缺少值`);
@@ -174,13 +177,15 @@ export async function processAccount(row, ctx) {
   const attempts = (prev?.attempts || 0) + 1;
   ledger.set(email, { status: 'running', reason: '', attempts, lastRun: new Date().toISOString() });
 
-  let session;
-  try {
-    session = await client.startLogin(email, row.note || '');
-  } catch (err) {
-    ledger.set(email, { status: 'failed', reason: redact(err.message || '创建登录会话失败', ctx.secrets) });
-    log('failed', email, '创建登录会话失败');
-    return { email, status: 'failed' };
+  let session = null;
+  if (!opts.warmup) {
+    try {
+      session = await client.startLogin(email, row.note || '');
+    } catch (err) {
+      ledger.set(email, { status: 'failed', reason: redact(err.message || '创建登录会话失败', ctx.secrets) });
+      log('failed', email, '创建登录会话失败');
+      return { email, status: 'failed' };
+    }
   }
 
   const profileDir = path.join(opts.stateDir, 'profiles', sha16(email));
@@ -189,7 +194,8 @@ export async function processAccount(row, ctx) {
   let result;
   try {
     result = await flow({
-      url: session.url,
+      url: session?.url || '',
+      warmup: opts.warmup,
       email,
       password: row.password,
       proxyUrl: row.proxyUrl || proxyByEmail?.get(email) || globalProxy || '',
@@ -212,6 +218,12 @@ export async function processAccount(row, ctx) {
     ledger.set(email, { status: 'failed', reason: 'interrupted' });
     log('failed', email, '已中断');
     return { email, status: 'failed' };
+  }
+
+  if (result.status === 'warmup_ok') {
+    ledger.set(email, { status: 'warmup_ok', reason: '' });
+    log('success', email, '首登养号完成（普通登录 Google 正常）');
+    return { email, status: 'warmup_ok' };
   }
 
   if (result.status === 'callback') {
@@ -300,11 +312,18 @@ export async function runBatch(opts, { browserFlow, env = process.env, write = (
   const sum = ledger.summary(emails);
   write(`汇总: 成功 ${sum.success} / 需人工 ${sum.needs_human} / 失败 ${sum.failed} / 待处理 ${sum.pending + (sum.running || 0)}`);
 
-  const client = clientOverride || new AgyClient({ serverUrl: opts.server, adminPassword, log });
-  const mode = await client.connect();
-  if (opts.dryRun) {
-    write(`连接正常（${opts.server}，${mode === 'admin' ? '管理员登录模式' : '本机免登录模式'}），共 ${rows.length} 个账号，dry-run 不打开浏览器`);
-    return { dryRun: true, mode, counts: ledger.summary(emails) };
+  const client = opts.warmup ? null : (clientOverride || new AgyClient({ serverUrl: opts.server, adminPassword, log }));
+  if (opts.warmup) {
+    if (opts.dryRun) {
+      write(`首登养号模式（不连看板），共 ${rows.length} 个账号，dry-run 不打开浏览器`);
+      return { dryRun: true, mode: 'warmup', counts: ledger.summary(emails) };
+    }
+  } else {
+    const mode = await client.connect();
+    if (opts.dryRun) {
+      write(`连接正常（${opts.server}，${mode === 'admin' ? '管理员登录模式' : '本机免登录模式'}），共 ${rows.length} 个账号，dry-run 不打开浏览器`);
+      return { dryRun: true, mode, counts: ledger.summary(emails) };
+    }
   }
 
   const candidates = [];

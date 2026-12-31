@@ -6,6 +6,7 @@
 
 - `accounts.csv`（0600）：`email,password,recovery_email,note,proxy_url`。先填 3–5 个试点账号，跑通后再放量；列顺序按表头名取，`recovery_email` / `note` / `proxy_url` 可留空。
 - `proxies.txt`（0600）：每行一个 `http(s)://user:pass@host:port`，给没有 `proxy_url` 的账号按顺序轮流分配。账号表填了 `proxy_url` 时以账号表为准；两边都空就直连。
+- `proxies.us.txt`（0600）：出口归属地为 US 的 170 条（2026-12-31 实测）；新号用美区出口，放量前建议把选中的代理写进账号表 `proxy_url` 固定绑定。
 
 格式细节和全部选项见 `tools/batch-login/README.md`。
 

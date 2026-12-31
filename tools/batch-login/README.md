@@ -57,8 +57,25 @@ node tools/batch-login/login.mjs \
 | `--min-delay` / `--max-delay` | 账号间随机间隔，默认 5 / 15 秒 |
 | `--admin-password-file <path>` | 看板开启管理员登录时读密码文件（也可用环境变量 `AGY_ROTATE_ADMIN_PASSWORD`） |
 | `--headless` | 无头模式（默认 headed，便于本人接管验证码） |
+| `--warmup` | 首登养号：不连看板、不走 OAuth，用同一 profile 和代理直接登录 `accounts.google.com` |
 
 运行中断或失败后再跑同一条命令即可：`success` 的跳过，`needs_human` / `failed` / 待处理的重试。按 Ctrl+C 会关闭浏览器并保存 ledger。
+
+## 首登养号（`--warmup`）
+
+新买的底号先做一次普通 Google 登录，不要首登就走第三方 OAuth：
+
+```bash
+node tools/batch-login/login.mjs \
+  --accounts ~/.config/agy-pool/accounts.csv \
+  --proxies ~/.config/agy-pool/proxies.us.txt \
+  --warmup
+```
+
+- 不开看板、不调 `/api/login`，用该账号已有的独立 profile（`profiles/<邮箱哈希>/`）和固定代理打开 `https://accounts.google.com/ServiceLogin?continue=https://myaccount.google.com/`，填邮箱密码后落到 `myaccount.google.com` 记 `warmup_ok`。
+- 遇到验证码/二次验证同样停下等本人，完成后自动继续。
+- `warmup_ok` 的账号再跑 `--warmup` 会重新处理（可反复养号）；之后跑正式命令走 OAuth 入池。
+- 代理要固定到号：在 `accounts.csv` 的 `proxy_url` 列填该号要用的那条，别只靠代理表按顺序轮流分配，以后增删账号会错位。
 
 ## 认证模式（自动适配）
 

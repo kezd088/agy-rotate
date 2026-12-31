@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-export const STATUSES = ['pending', 'running', 'success', 'needs_human', 'failed'];
+export const STATUSES = ['pending', 'running', 'success', 'warmup_ok', 'needs_human', 'failed'];
 
 export function ensureStateDir(dir) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
