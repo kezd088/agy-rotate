@@ -169,34 +169,26 @@ function toggleUnusable() { try { localStorage.setItem(UNUSABLE_OPEN_KEY, unusab
 
 function fmtInt(n) { return Number(n || 0).toLocaleString('zh-CN'); }
 function fmtTokens(n) { n = Number(n || 0); if (n >= 1e8) return `${(n / 1e8).toFixed(2)} 亿`; if (n >= 1e4) return `${(n / 1e4).toFixed(1)} 万`; return fmtInt(n); }
-function keyNumCell(c, isTokens) {
-  const n = isTokens ? fmtTokens(c.totalTokens) : String(c.requests || 0);
-  const title = isTokens
-    ? `输入 ${fmtInt(c.promptTokens)} / 输出 ${fmtInt(c.completionTokens)} / 合计 ${fmtInt(c.totalTokens)} tokens`
-    : `共 ${fmtInt(c.requests || 0)} 次请求`;
-  const node = el('td', { class: 'numeric', title }, el('span', null, n));
-  if (c.errors) node.append(el('span', { class: 'small danger-text' }, ` · ${c.errors} 错误`));
-  return node;
+function keyCountCell(c) {
+  return el('td', { class: 'numeric', title: `输入 ${fmtInt(c.promptTokens)} / 输出 ${fmtInt(c.completionTokens)} / 合计 ${fmtInt(c.totalTokens)} tokens` },
+    `${fmtInt(c.requests)} 次`, el('span', { class: 'muted' }, ` · ${fmtTokens(c.totalTokens)}`));
+}
+function keyModelCell(models) {
+  if (!models.length) return el('td', { class: 'numeric muted' }, '—');
+  const name = (m) => m.model || '未知模型';
+  const title = models.map((m) => `${name(m)}：${fmtInt(m.requests)} 次 · ${fmtInt(m.totalTokens)} tokens`).join('\n');
+  return el('td', { class: 'numeric', title }, name(models[0]), models.length > 1 ? el('span', { class: 'muted' }, ` +${models.length - 1}`) : '');
 }
 function renderKeys() {
   const list = $('key-usage'); if (!list || !state) return;
   const keys = state.keyUsage || [];
-  list.replaceChildren(...keys.map((k) => {
-    const models = (k.models || []).filter((m) => m.requests > 0 || m.totalTokens > 0);
-    const modelCell = models.length
-      ? el('td', { class: 'small muted' }, ...models.map((m) => el('div', { title: `${fmtInt(m.requests)} 次请求 · 输入 ${fmtInt(m.promptTokens)} / 输出 ${fmtInt(m.completionTokens)} tokens` },
-          el('span', { class: 'mono' }, m.model || '（未知模型）'), ` · ${fmtTokens(m.totalTokens)}`)))
-      : el('td', { class: 'muted' }, '—');
-    return el('tr', null,
-      el('td', { class: 'primary-cell' }, el('strong', k.name ? null : { class: 'mono' }, k.name || k.key), k.active ? '' : el('span', { class: 'badge neutral' }, '已停用'),
-        el('span', { class: 'muted mono small' }, k.name ? k.key : k.keyId)),
-      keyNumCell(k.today, false), keyNumCell(k.today, true),
-      keyNumCell(k.week, false), keyNumCell(k.week, true),
-      keyNumCell(k.total, false), keyNumCell(k.total, true),
-      modelCell,
-      el('td', { class: 'numeric muted', title: k.lastUsedAt || '' }, k.lastUsedAt ? ago(k.lastUsedAt) : '—'),
-    );
-  }));
+  list.replaceChildren(...keys.map((k) => el('tr', k.active ? null : { class: 'disabled-row' },
+    el('td', null, el('div', { class: 'primary-cell' }, el('strong', k.name ? null : { class: 'mono' }, k.name || k.key), k.name ? el('span', { class: 'muted mono small' }, k.key) : '')),
+    keyCountCell(k.today), keyCountCell(k.week), keyCountCell(k.total),
+    el('td', { class: `numeric ${k.week.errors ? 'danger-text' : 'muted'}` }, fmtInt(k.week.errors)),
+    keyModelCell(k.models || []),
+    el('td', { class: 'numeric muted', title: k.lastUsedAt || '' }, k.lastUsedAt ? ago(k.lastUsedAt) : '—'),
+  )));
   $('key-usage-empty').hidden = keys.length > 0;
 }
 function renderEvents() {

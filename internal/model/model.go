@@ -160,7 +160,7 @@ type KeyUsage struct {
 	PromptTokens     int       `json:"promptTokens"`
 	CompletionTokens int       `json:"completionTokens"`
 	TotalTokens      int       `json:"totalTokens"`
-	LastUsedAt       time.Time `json:"lastUsedAt,omitempty"`
+	LastUsedAt       time.Time `json:"lastUsedAt,omitzero"`
 }
 
 // KeyUsageCounts 是一段时间内某个 Key 的用量合计。
@@ -187,7 +187,7 @@ type KeyUsageView struct {
 	Today      KeyUsageCounts  `json:"today"`
 	Week       KeyUsageCounts  `json:"week"` // 近 7 天，含今天
 	Total      KeyUsageCounts  `json:"total"`
-	LastUsedAt time.Time       `json:"lastUsedAt,omitempty"`
+	LastUsedAt time.Time       `json:"lastUsedAt,omitzero"`
 	Models     []KeyModelUsage `json:"models"`
 }
 

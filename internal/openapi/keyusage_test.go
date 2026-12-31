@@ -2,6 +2,7 @@ package openapi
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -205,6 +206,9 @@ func TestKeyUsageViewsWindowsAndAggregation(t *testing.T) {
 	k2 := views[1]
 	if !k2.Active || k2.KeyID != KeyID("k2") || k2.Total.Requests != 0 || len(k2.Models) != 0 || k2.Models == nil {
 		t.Fatalf("k2 应全零且 models 非 nil: %+v", k2)
+	}
+	if b, _ := json.Marshal(k2); strings.Contains(string(b), "lastUsedAt") {
+		t.Fatalf("没用过的 Key 不应带 lastUsedAt: %s", b)
 	}
 	gone := views[2]
 	if gone.Active || gone.KeyID != "deadbeefdeadbeef" || !strings.HasPrefix(gone.Key, "已移除 · deadbeef") || gone.Week.TotalTokens != 7 || gone.Total.Requests != 1 {

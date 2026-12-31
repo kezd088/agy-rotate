@@ -68,8 +68,8 @@
       </section>
 
       <section class="view" data-view-panel="keys" aria-labelledby="keys-heading" hidden>
-        <div class="section-heading"><div><p class="eyebrow">API KEYS</p><h2 id="keys-heading">调用方 Key 用量</h2><p class="muted">按 AGY_ROTATE_API_KEYS 里的每个 Key 统计 /v1/chat/completions 的请求数和 token；2026-12-31 起记账</p></div></div>
-        <article class="panel"><div class="table-wrap"><table class="data-table"><caption class="sr-only">调用方 Key 用量列表</caption><thead><tr><th scope="col">Key</th><th scope="col">今日请求</th><th scope="col">今日 tokens</th><th scope="col">近 7 天请求</th><th scope="col">近 7 天 tokens</th><th scope="col">累计请求</th><th scope="col">累计 tokens</th><th scope="col">近 7 天按模型</th><th scope="col">最近使用</th></tr></thead><tbody id="key-usage"></tbody></table></div><p id="key-usage-empty" class="empty-state muted" hidden>还没有配置调用方 Key</p></article>
+        <div class="section-heading"><div><p class="eyebrow">API KEYS</p><h2 id="keys-heading">调用方 Key 用量</h2><p class="muted">按 AGY_ROTATE_API_KEYS 里的每个 Key 统计 /v1/chat/completions 的请求次数和 tokens；错误和主要模型看近 7 天；2026-12-31 起记账</p></div></div>
+        <article class="panel"><div class="table-wrap"><table class="data-table"><caption class="sr-only">调用方 Key 用量列表</caption><thead><tr><th scope="col">Key</th><th scope="col">今日</th><th scope="col">近 7 天</th><th scope="col">累计</th><th scope="col">错误</th><th scope="col">主要模型</th><th scope="col">最近使用</th></tr></thead><tbody id="key-usage"></tbody></table></div><p id="key-usage-empty" class="empty-state muted" hidden>还没有配置调用方 Key</p></article>
       </section>
 
       <section class="view" data-view-panel="events" aria-labelledby="events-heading" hidden>
