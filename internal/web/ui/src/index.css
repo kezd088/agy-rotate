@@ -309,3 +309,7 @@
     --chart-4: #12a5b8;
     --link: #7fb0ff;
 }
+/* 没有勾选框的表：指针停到时行号也留着 */
+[data-slot="row-number"][data-only] {
+  visibility: visible !important;
+}

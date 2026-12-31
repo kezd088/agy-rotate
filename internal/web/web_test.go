@@ -678,6 +678,17 @@ func TestEmailShownOnce(t *testing.T) {
 	}
 }
 
+// TestBulkOnlyOnAccounts 检查只有账号池能勾选几行一起操作，机器、Key、事件都是逐个来。
+func TestBulkOnlyOnAccounts(t *testing.T) {
+	files := uiSource(t)
+	wantSource(t, files, "accounts/page.tsx", "bulk={")
+	for _, name := range []string{"pages/machines.tsx", "pages/keys.tsx", "pages/events.tsx"} {
+		if files[name] == "" || strings.Contains(files[name], "bulk={") {
+			t.Errorf("ui/src/%s 不应有批量操作", name)
+		}
+	}
+}
+
 func TestIndexAuthEnabledFlag(t *testing.T) {
 	local := newEnv(t, nil)
 	page := local.do("GET", "/", "", false).Body.String()

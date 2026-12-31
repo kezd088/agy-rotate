@@ -20,7 +20,7 @@ import {
   TrashIcon,
 } from "@/components/kit/icons"
 import { inOrder, type Sorting } from "@/components/kit/sort-key"
-import { DataTable, NONE_PICKED, type Column, type Picked } from "@/components/kit/table"
+import { DataTable, type Column } from "@/components/kit/table"
 import { toastUndo } from "@/components/kit/toaster"
 import { TopBar } from "@/components/kit/topbar"
 import { Ago, Bone, Clip, None, Tag, fullTime } from "@/components/kit/values"
@@ -116,17 +116,17 @@ const columnsOf = (now: number): Column<Machine>[] => [
   },
 ]
 
-const switchTo = (who: Machine[], enabled: boolean) =>
-  Promise.all(who.map((m) => api("POST", `${pathOf(m)}/enabled`, { enabled })))
+const switchTo = (m: Machine, enabled: boolean) =>
+  api("POST", `${pathOf(m)}/enabled`, { enabled })
 
-async function setEnabled(who: Machine[], enabled: boolean) {
+async function setEnabled(m: Machine, enabled: boolean) {
   const name = enabled ? "启用" : "禁用"
   try {
-    await switchTo(who, enabled)
+    await switchTo(m, enabled)
     toastUndo(
       `已${name}`,
       () => {
-        switchTo(who, !enabled)
+        switchTo(m, !enabled)
           .catch((error) => toast.error(`撤销失败：${whyOf(error)}`))
           .finally(loadMachines)
       },
@@ -137,9 +137,9 @@ async function setEnabled(who: Machine[], enabled: boolean) {
   }
   await loadMachines()
 }
-async function remove(who: Machine[]) {
+async function remove(m: Machine) {
   try {
-    await Promise.all(who.map((m) => api("DELETE", pathOf(m))))
+    await api("DELETE", pathOf(m))
     toast.success("已删除")
   } catch (error) {
     toast.error(`删除失败：${whyOf(error)}`)
@@ -154,9 +154,8 @@ export const MachinesPage = memo(function MachinesPage() {
   const [range, setRange] = useState<Range>("all")
   const [query, setQuery] = useState("")
   const [sorting, setSorting] = useState<Sorting>(null)
-  const [picked, setPicked] = useState<Picked>(NONE_PICKED)
   const [openId, setOpenId] = useState<string | null>(null)
-  const [removing, setRemoving] = useState<Machine[]>([])
+  const [removing, setRemoving] = useState<Machine | null>(null)
   const [removeOpen, setRemoveOpen] = useState(false)
   const [asking, setAsking] = useState(false)
   const [token, setToken] = useState("")
@@ -191,8 +190,8 @@ export const MachinesPage = memo(function MachinesPage() {
     }
     setAsking(false)
   }
-  function askRemove(who: Machine[]) {
-    setRemoving(who)
+  function askRemove(m: Machine) {
+    setRemoving(m)
     setRemoveOpen(true)
   }
 
@@ -246,41 +245,6 @@ export const MachinesPage = memo(function MachinesPage() {
         }}
         sorting={sorting}
         onSortingChange={setSorting}
-        picked={picked}
-        onPickedChange={setPicked}
-        bulk={(chosen) => {
-          const off = chosen.filter((m) => !m.enabled)
-          const on = chosen.filter((m) => m.enabled)
-          return [
-            {
-              id: "enable",
-              icon: PlayIcon,
-              name: "启用",
-              count: off.length,
-              onClick: () => {
-                setPicked(NONE_PICKED)
-                setEnabled(off, true)
-              },
-            },
-            {
-              id: "disable",
-              icon: StopIcon,
-              name: "禁用",
-              count: on.length,
-              onClick: () => {
-                setPicked(NONE_PICKED)
-                setEnabled(on, false)
-              },
-            },
-            {
-              id: "remove",
-              icon: TrashIcon,
-              name: "删除",
-              danger: true,
-              onClick: () => askRemove(chosen),
-            },
-          ]
-        }}
         openId={openId}
         onOpen={(m) => setOpenId(m?.id ?? null)}
       />
@@ -298,7 +262,7 @@ export const MachinesPage = memo(function MachinesPage() {
             icon: TrashIcon,
             name: "删除",
             danger: true,
-            onClick: () => askRemove([m]),
+            onClick: () => askRemove(m),
           },
         ]}
       >
@@ -316,7 +280,7 @@ export const MachinesPage = memo(function MachinesPage() {
                     id: "enabled",
                     icon: m.enabled ? StopIcon : PlayIcon,
                     name: m.enabled ? "禁用" : "启用",
-                    onClick: () => setEnabled([m], !m.enabled),
+                    onClick: () => setEnabled(m, !m.enabled),
                   },
                   {
                     id: "copy",
@@ -348,12 +312,9 @@ export const MachinesPage = memo(function MachinesPage() {
         open={removeOpen}
         onOpenChange={setRemoveOpen}
         title="删除机器"
-        names={removing.map(labelOf)}
+        names={removing ? [labelOf(removing)] : []}
         actionId="machine-remove"
-        onRemove={() => {
-          setPicked(NONE_PICKED)
-          remove(removing)
-        }}
+        onRemove={() => removing && remove(removing)}
       />
       <FormDialog
         open={tokenOpen && !away}

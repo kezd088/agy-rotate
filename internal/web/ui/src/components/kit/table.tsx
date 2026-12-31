@@ -1060,6 +1060,8 @@ type Drawing<Row> = {
   tree: boolean
   /** 行首平时写行号 */
   numbered: boolean
+  /** 行首有没有勾选框 */
+  pickable: boolean
   /** 最左两列钉住 */
   pinned: boolean
   labelOf: (row: Row) => string
@@ -1103,7 +1105,7 @@ const Cells = memo(function Cells<Row>({
   ghost?: boolean
 }) {
   const { byId, hidden, chars, framed, tree, labelOf, menued, actionId } = drawing
-  const { numbered, pinned } = drawing
+  const { numbered, pickable, pinned } = drawing
   const { row, id: rowId, leaves } = entry
   const parent = leaves[0] !== rowId
 
@@ -1112,8 +1114,10 @@ const Cells = memo(function Cells<Row>({
       return (
         !ghost && (
           <>
-            {numbered && <span data-slot="row-number" data-digit="" aria-hidden />}
-            <Checkbox
+            {numbered && (
+              <span data-slot="row-number" data-digit="" data-only={!pickable || undefined} aria-hidden />
+            )}
+            {pickable && <Checkbox
               aria-label={`选 ${labelOf(row)}`}
               data-tick=""
               data-action-id={`${actionId}.select`}
@@ -1121,7 +1125,7 @@ const Cells = memo(function Cells<Row>({
               checked={on === leaves.length}
               indeterminate={on > 0 && on < leaves.length}
               onCheckedChange={(next) => acts.current.pick(leaves, next)}
-            />
+            />}
           </>
         )
       )
@@ -1230,7 +1234,7 @@ export function DataTable<Row extends object>({
   onClearFilter,
   sorting,
   onSortingChange,
-  picked,
+  picked = NONE_PICKED,
   onPickedChange,
   bulk,
   openId,
@@ -1281,10 +1285,10 @@ export function DataTable<Row extends object>({
   onClearFilter: () => void
   sorting: Sorting
   onSortingChange: (next: Sorting) => void
-  picked: Picked
-  onPickedChange: (next: Picked) => void
-  /** 勾中的行能做什么。筛掉的勾还留着，但不算在内。树表勾上级就是勾它下面全部，给的是最底层的行 */
-  bulk: (chosen: Row[]) => BulkKey[]
+  picked?: Picked
+  onPickedChange?: (next: Picked) => void
+  /** 勾中的行能做什么；不给就没有勾选框，行首只写行号（agy-rotate 本地加的，KIT 原件是必填）。筛掉的勾还留着，但不算在内。树表勾上级就是勾它下面全部，给的是最底层的行 */
+  bulk?: (chosen: Row[]) => BulkKey[]
   /** 抽屉里开着的那一行 */
   openId: string | null
   /** 刚新建、还没打开的那一行：和开着的那一行同一个样子，不勾上 */
@@ -1308,6 +1312,7 @@ export function DataTable<Row extends object>({
   /** 第一列要不要包一层：树表要缩进和展开键，有「更多」的要把它放在右边 */
   const framed = !!(tree || menu)
   const ends = PICK.size
+  const pickable = !!bulk
   /** 每一列都在、都不挤要多宽 */
   const full = columns
     .slice(1)
@@ -1507,15 +1512,17 @@ export function DataTable<Row extends object>({
     for (const id of ids)
       if (on) next.add(id)
       else next.delete(id)
-    onPickedChange(next)
+    onPickedChange?.(next)
   }
 
   function head(id: string) {
     if (id === PICK.id)
       return (
         <>
-        {numbered && <span data-slot="row-number" data-digit="" aria-hidden>#</span>}
-        <Checkbox
+        {numbered && (
+          <span data-slot="row-number" data-digit="" data-only={!pickable || undefined} aria-hidden>#</span>
+        )}
+        {pickable && <Checkbox
           aria-label="全选"
           data-tick=""
           data-action-id={`${actionId}.select-all`}
@@ -1529,7 +1536,7 @@ export function DataTable<Row extends object>({
               on
             )
           }
-        />
+        />}
         </>
       )
     const { name, sort, icon } = byId.get(id)!
@@ -1557,12 +1564,13 @@ export function DataTable<Row extends object>({
       framed: framed ? first.id : null,
       tree: isTree,
       numbered,
+      pickable,
       pinned: scrolls,
       labelOf,
       menued,
       actionId,
     }),
-    [byId, hidden, chars, framed, first.id, isTree, numbered, scrolls, labelOf, menued, actionId]
+    [byId, hidden, chars, framed, first.id, isTree, numbered, pickable, scrolls, labelOf, menued, actionId]
   )
   const acts = useRef<Acts>({ toggle, pick })
   useLayoutEffect(() => {
@@ -1876,12 +1884,14 @@ export function DataTable<Row extends object>({
           </ScrollAreaPrimitive.Content>
           <ScrollBar orientation="horizontal" />
         </ScrollArea>
-        <BulkBar
-          chosen={chosen.length}
-          keys={bulk(chosen.map((e) => e.row))}
-          onClear={() => onPickedChange(NONE_PICKED)}
-          actionId={actionId}
-        />
+        {bulk && (
+          <BulkBar
+            chosen={chosen.length}
+            keys={bulk(chosen.map((e) => e.row))}
+            onClear={() => onPickedChange?.(NONE_PICKED)}
+            actionId={actionId}
+          />
+        )}
         {footed && late && <div data-slot="table-totals-state">{late}</div>}
       </div>
       {!footed && (

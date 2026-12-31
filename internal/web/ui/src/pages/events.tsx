@@ -9,7 +9,7 @@ import {
   LayersIcon,
 } from "@/components/kit/icons"
 import { inOrder, type Sorting } from "@/components/kit/sort-key"
-import { DataTable, NONE_PICKED, type Column, type Picked } from "@/components/kit/table"
+import { DataTable, type Column } from "@/components/kit/table"
 import { FilterPick, TopBar } from "@/components/kit/topbar"
 import { Ago, Bone, Clip, None, Tag, fullTime, type Tone } from "@/components/kit/values"
 import { copyAndTell } from "@/components/kit/copy"
@@ -85,7 +85,6 @@ export const EventsPage = memo(function EventsPage() {
   const [query, setQuery] = useState("")
   const [kinds, setKinds] = useState<string[]>([])
   const [sorting, setSorting] = useState<Sorting>(null)
-  const [picked, setPicked] = useState<Picked>(NONE_PICKED)
   const [openId, setOpenId] = useState<string | null>(null)
   const table = useRef<HTMLTableElement>(null)
   const events = pool?.events ?? NONE
@@ -145,25 +144,6 @@ export const EventsPage = memo(function EventsPage() {
         }}
         sorting={sorting}
         onSortingChange={setSorting}
-        picked={picked}
-        onPickedChange={setPicked}
-        bulk={(chosen) => [
-          {
-            id: "copy",
-            icon: CopyIcon,
-            name: "复制",
-            onClick: () =>
-              copyAndTell(
-                chosen
-                  .map((e) =>
-                    [fullTime(Date.parse(e.time)), kindOf(e.kind).name, contentOf(e)]
-                      .filter(Boolean)
-                      .join("\t")
-                  )
-                  .join("\n")
-              ),
-          },
-        ]}
         openId={openId}
         onOpen={(e) => setOpenId(e && idOf(e))}
       />

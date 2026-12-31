@@ -1,20 +1,18 @@
 import { memo, useMemo, useRef, useState } from "react"
 
 import type { Counts, KeyUsage } from "@/api"
-import { copyAndTell } from "@/components/kit/copy"
 import { Drawer, DrawerHead, KeyNums, Line, Section, SmallTable } from "@/components/kit/drawer"
 import {
   AlertIcon,
   CalendarIcon,
   ChartIcon,
   ClockIcon,
-  CopyIcon,
   KeyIcon,
   LayersIcon,
   TerminalIcon,
 } from "@/components/kit/icons"
 import { inOrder, type Sorting } from "@/components/kit/sort-key"
-import { DataTable, NONE_PICKED, type Column, type Picked } from "@/components/kit/table"
+import { DataTable, type Column } from "@/components/kit/table"
 import { TopBar } from "@/components/kit/topbar"
 import {
   Ago,
@@ -158,7 +156,6 @@ export const KeysPage = memo(function KeysPage() {
   const away = useAway()
   const [query, setQuery] = useState("")
   const [sorting, setSorting] = useState<Sorting>(null)
-  const [picked, setPicked] = useState<Picked>(NONE_PICKED)
   const [openId, setOpenId] = useState<string | null>(null)
   const table = useRef<HTMLTableElement>(null)
   const keys = pool?.keyUsage ?? NONE
@@ -198,29 +195,6 @@ export const KeysPage = memo(function KeysPage() {
         onClearFilter={() => setQuery("")}
         sorting={sorting}
         onSortingChange={setSorting}
-        picked={picked}
-        onPickedChange={setPicked}
-        bulk={(chosen) => [
-          {
-            id: "copy",
-            icon: CopyIcon,
-            name: "复制用量",
-            onClick: () =>
-              copyAndTell(
-                [
-                  ["名称", "Key", ...PERIODS.flatMap(({ name }) => [`${name}请求`, `${name} tokens`]), "近 7 天错误"],
-                  ...chosen.map((k) => [
-                    k.name,
-                    k.key,
-                    ...PERIODS.flatMap(({ id }) => [k[id].requests, k[id].totalTokens]),
-                    k.week.errors,
-                  ]),
-                ]
-                  .map((line) => line.join("\t"))
-                  .join("\n")
-              ),
-          },
-        ]}
         openId={openId}
         onOpen={(k) => setOpenId(k?.keyId ?? null)}
       />
