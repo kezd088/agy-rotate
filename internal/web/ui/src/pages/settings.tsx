@@ -1,6 +1,6 @@
 import { memo, useState, type FormEvent } from "react"
 
-import { PROXY, SITE, api } from "@/api"
+import { PROXY, api } from "@/api"
 import { Block, Row } from "@/block"
 import { CommandLine } from "@/command"
 import { DownloadIcon, SettingsIcon } from "@/components/kit/icons"
@@ -91,7 +91,7 @@ export const SettingsPage = memo(function SettingsPage() {
               <Threshold />
             </Row>
             <Row name="网关地址">
-              <CommandLine actionId="settings.server">{SITE}</CommandLine>
+              <CommandLine actionId="settings.server">{location.origin}</CommandLine>
             </Row>
             <Row name="安装客户端">
               <CommandLine actionId="settings.install">{INSTALL}</CommandLine>

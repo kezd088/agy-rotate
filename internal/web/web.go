@@ -193,7 +193,10 @@ func (s *server) routes() http.Handler {
 	mutate("POST /api/settings", s.setSettings)
 	mutate("POST /api/import", s.importAccounts)
 	if s.cfg.Keys != nil {
-		mux.HandleFunc("GET /api/keys", s.keySecrets)
+		// 完整的 Key 只给登录后的看板；没设登录时不提供
+		if s.cfg.AdminAuth != nil {
+			mux.HandleFunc("GET /api/keys", s.keySecrets)
+		}
 		mutate("POST /api/keys", s.createKey)
 		mutate("POST /api/keys/{id}/label", s.setKeyLabel)
 		mutate("POST /api/key-groups/rename", s.renameKeyGroup)

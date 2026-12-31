@@ -116,6 +116,9 @@ func TestKeyRing(t *testing.T) {
 	if err := ring.RenameGroup(ctx, "甲", "总/甲"); err != nil {
 		t.Fatal(err)
 	}
+	if err := ring.RenameGroup(ctx, "甲二", "总"); !errors.Is(err, model.ErrInvalid) {
+		t.Fatalf("改成已有的分组：%v", err)
+	}
 	if err := ring.RenameGroup(ctx, "甲", "x"); !errors.Is(err, model.ErrNotFound) {
 		t.Fatalf("改不存在的分组：%v", err)
 	}

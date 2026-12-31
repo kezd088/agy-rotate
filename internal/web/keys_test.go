@@ -128,9 +128,8 @@ func TestKeyRoutes(t *testing.T) {
 			}
 		}
 	}
-	rec := e.do("GET", "/api/keys", "", false)
-	if got := decode[map[string]string](t, rec); got["k1"] != "agy-full-secret" || rec.Header().Get("Cache-Control") != "no-store" {
-		t.Fatalf("取完整 Key：%v，%v", got, rec.Header())
+	if rec := e.do("GET", "/api/keys", "", false); rec.Code == http.StatusOK || strings.Contains(rec.Body.String(), "secret") {
+		t.Fatalf("没设登录时不该给完整 Key：%d", rec.Code)
 	}
 	if strings.Contains(logs.String(), "secret") {
 		t.Fatalf("日志里有 Key：%s", logs.String())
@@ -155,6 +154,11 @@ func TestKeyRoutesNeedLogin(t *testing.T) {
 	e.h = e.srv.routes()
 	if rec := doAuthReq(e, "GET", "/api/keys", nil, ""); rec.Code != http.StatusUnauthorized || strings.Contains(rec.Body.String(), "secret") {
 		t.Fatalf("未登录取完整 Key：%d", rec.Code)
+	}
+	_, in := mustAuthLogin(t, e, "test-password-1")
+	rec := doAuthReq(e, "GET", "/api/keys", in, "")
+	if got := decode[map[string]string](t, rec); got["k1"] != "agy-full-secret" || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("登录后取完整 Key：%v，%v", got, rec.Header())
 	}
 	for _, r := range [][2]string{{"POST", "/api/keys"}, {"POST", "/api/keys/k1/label"}, {"POST", "/api/key-groups/rename"}, {"POST", "/api/keys/k1/enabled"}, {"DELETE", "/api/keys/k1"}} {
 		if rec := doAuthReq(e, r[0], r[1], nil, ""); rec.Code != http.StatusUnauthorized {

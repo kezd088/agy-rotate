@@ -790,7 +790,11 @@ func TestDocsPage(t *testing.T) {
 	}
 	files := uiSource(t)
 	for name, src := range files {
-		if name != "api.ts" && strings.Contains(src, "location.origin") {
+		// 接入机器的安装命令连的是当前打开的这个看板
+		if name == "api.ts" || name == "pages/machines.tsx" || name == "pages/settings.tsx" {
+			continue
+		}
+		if strings.Contains(src, "location.origin") {
 			t.Errorf("ui/src/%s 用了地址栏里的地址，给别人用的要用 SITE、API_BASE", name)
 		}
 	}

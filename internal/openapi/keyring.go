@@ -172,6 +172,10 @@ func (r *KeyRing) RenameGroup(ctx context.Context, from, to string) error {
 	for _, l := range r.labels {
 		rest, under := strings.CutPrefix(l.Group+"/", from+"/")
 		if !under {
+			// 两组并到一起后分不回去，要并就逐把 Key 改分组
+			if strings.HasPrefix(l.Group+"/", to+"/") {
+				return fmt.Errorf("%w: 已经有「%s」这个分组", model.ErrInvalid, to)
+			}
 			continue
 		}
 		if l.Group, err = cleanGroup(to + "/" + rest); err != nil {
