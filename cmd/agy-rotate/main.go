@@ -26,6 +26,7 @@ import (
 	"github.com/riba2534/agy-rotate/internal/gateway"
 	"github.com/riba2534/agy-rotate/internal/googleapi"
 	"github.com/riba2534/agy-rotate/internal/lease"
+	"github.com/riba2534/agy-rotate/internal/model"
 	"github.com/riba2534/agy-rotate/internal/openapi"
 	"github.com/riba2534/agy-rotate/internal/pool"
 	"github.com/riba2534/agy-rotate/internal/proxy"
@@ -290,10 +291,12 @@ func cmdServe(ctx context.Context, args []string) error {
 		ReadHeaderTimeout: 30 * time.Second,
 		IdleTimeout:       5 * time.Minute,
 	}
+	apiKeys := envCSV("AGY_ROTATE_API_KEYS", "")
 	publicAPI := openapi.New(openapi.Config{
 		Forwarder: proxy.NewForwarder(proxyCfg),
-		Keys:      envCSV("AGY_ROTATE_API_KEYS", ""),
+		Keys:      apiKeys,
 		Models:    envCSV("AGY_ROTATE_MODELS", ""),
+		Usage:     st,
 		Log:       log,
 	})
 	webSrv := &http.Server{
@@ -313,7 +316,14 @@ func cmdServe(ctx context.Context, args []string) error {
 				return gatewayServer.Handler()
 			}(),
 			PublicAPI: publicAPI,
-			Log:       log,
+			KeyUsage: func(ctx context.Context) ([]model.KeyUsageView, error) {
+				rows, err := st.ListKeyUsage(ctx)
+				if err != nil {
+					return nil, err
+				}
+				return openapi.KeyUsageViews(apiKeys, rows, time.Now()), nil
+			},
+			Log: log,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       time.Minute,

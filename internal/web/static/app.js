@@ -77,7 +77,7 @@ async function loadState() {
   loading = true;
   try {
     const result = await api('GET','/api/state');
-    result.accounts = result.accounts || []; result.events = result.events || []; result.current = result.current || {};
+    result.accounts = result.accounts || []; result.events = result.events || []; result.current = result.current || {}; result.keyUsage = result.keyUsage || [];
     state = result; clockSkew = parseTime(result.now) - Date.now() || 0; setConnection(true); renderAll();
   } catch (err) { setConnection(false, err.message); showNotice(`暂时无法读取网关状态：${err.message}`); } finally { loading = false; }
 }
@@ -103,7 +103,7 @@ async function loadMachines(force = true) {
   }
 }
 
-function renderAll() { renderMetrics(); renderCurrent(); renderAccounts(); renderEvents(); renderSettings(); }
+function renderAll() { renderMetrics(); renderCurrent(); renderAccounts(); renderKeys(); renderEvents(); renderSettings(); }
 function renderMetrics() {
   if (!state) return;
   const usable = state.accounts.filter(isUsable).length;
@@ -167,6 +167,38 @@ function unusableOpen() { try { return localStorage.getItem(UNUSABLE_OPEN_KEY) =
 function applyUnusableOpen() { const open = unusableOpen(); $('unusable').hidden = !open || $('unusable-head').hidden; $('unusable-toggle').setAttribute('aria-expanded', String(open)); }
 function toggleUnusable() { try { localStorage.setItem(UNUSABLE_OPEN_KEY, unusableOpen() ? '0' : '1'); } catch (_) {} applyUnusableOpen(); }
 
+function fmtInt(n) { return Number(n || 0).toLocaleString('zh-CN'); }
+function fmtTokens(n) { n = Number(n || 0); if (n >= 1e8) return `${(n / 1e8).toFixed(2)} 亿`; if (n >= 1e4) return `${(n / 1e4).toFixed(1)} 万`; return fmtInt(n); }
+function keyNumCell(c, isTokens) {
+  const n = isTokens ? fmtTokens(c.totalTokens) : String(c.requests || 0);
+  const title = isTokens
+    ? `输入 ${fmtInt(c.promptTokens)} / 输出 ${fmtInt(c.completionTokens)} / 合计 ${fmtInt(c.totalTokens)} tokens`
+    : `共 ${fmtInt(c.requests || 0)} 次请求`;
+  const node = el('td', { class: 'numeric', title }, el('span', null, n));
+  if (c.errors) node.append(el('span', { class: 'small danger-text' }, ` · ${c.errors} 错误`));
+  return node;
+}
+function renderKeys() {
+  const list = $('key-usage'); if (!list || !state) return;
+  const keys = state.keyUsage || [];
+  list.replaceChildren(...keys.map((k) => {
+    const models = (k.models || []).filter((m) => m.requests > 0 || m.totalTokens > 0);
+    const modelCell = models.length
+      ? el('td', { class: 'small muted' }, ...models.map((m) => el('div', { title: `${fmtInt(m.requests)} 次请求 · 输入 ${fmtInt(m.promptTokens)} / 输出 ${fmtInt(m.completionTokens)} tokens` },
+          el('span', { class: 'mono' }, m.model || '（未知模型）'), ` · ${fmtTokens(m.totalTokens)}`)))
+      : el('td', { class: 'muted' }, '—');
+    return el('tr', null,
+      el('td', { class: 'primary-cell' }, el('strong', { class: 'mono' }, k.key), k.active ? '' : el('span', { class: 'badge neutral' }, '已停用'),
+        el('span', { class: 'muted mono small' }, k.keyId)),
+      keyNumCell(k.today, false), keyNumCell(k.today, true),
+      keyNumCell(k.week, false), keyNumCell(k.week, true),
+      keyNumCell(k.total, false), keyNumCell(k.total, true),
+      modelCell,
+      el('td', { class: 'numeric muted', title: k.lastUsedAt || '' }, k.lastUsedAt ? ago(k.lastUsedAt) : '—'),
+    );
+  }));
+  $('key-usage-empty').hidden = keys.length > 0;
+}
 function renderEvents() {
   if (!state) return;
   const query = ($('event-search')?.value || '').trim().toLowerCase(); const events = state.events.filter((event) => !query || `${event.detail} ${event.email || ''} ${event.group || ''}`.toLowerCase().includes(query));
@@ -182,7 +214,7 @@ function renderSettings() { if (!state) return; const input = $('threshold'); if
 function showNotice(message) { const box = $('alert'); box.textContent = message; box.hidden = !message; }
 function toast(message,error=false) { const box = $('toast'); box.textContent = message; box.className = `toast ${error ? 'bad' : 'good'}`; box.hidden = false; $('live').textContent = message; clearTimeout(toast.timer); toast.timer = setTimeout(()=>{box.hidden=true;},error?8000:3500); }
 function shouldRefreshMachines() { return authEnabled() && authReady && (activeView === 'overview' || activeView === 'machines'); }
-function openView(view, refresh = true) { const valid = ['overview','accounts','machines','events','settings'].includes(view) ? view : 'overview'; activeView = valid; document.querySelectorAll('[data-view-panel]').forEach((panel)=>{ const active=panel.dataset.viewPanel===valid; panel.hidden=!active; panel.classList.toggle('active',active); }); document.querySelectorAll('[data-view]').forEach((button)=>button.classList.toggle('active',button.dataset.view===valid)); $('view-title').textContent = ({overview:'总览',accounts:'账号池',machines:'接入机器',events:'事件日志',settings:'设置与文档'})[valid]; history.replaceState(null,'',`#${valid}`); if(refresh && shouldRefreshMachines()) loadMachines(); }
+function openView(view, refresh = true) { const valid = ['overview','accounts','keys','machines','events','settings'].includes(view) ? view : 'overview'; activeView = valid; document.querySelectorAll('[data-view-panel]').forEach((panel)=>{ const active=panel.dataset.viewPanel===valid; panel.hidden=!active; panel.classList.toggle('active',active); }); document.querySelectorAll('[data-view]').forEach((button)=>button.classList.toggle('active',button.dataset.view===valid)); $('view-title').textContent = ({overview:'总览',accounts:'账号池',keys:'调用方 Key',machines:'接入机器',events:'事件日志',settings:'设置与文档'})[valid]; history.replaceState(null,'',`#${valid}`); if(refresh && shouldRefreshMachines()) loadMachines(); }
 
 async function refreshAll(event) { const button = event.currentTarget; button.disabled=true; try { await api('POST','/api/refresh-all'); toast('已开始刷新全部额度'); } catch(err) { toast(`刷新失败：${err.message}`,true); } finally { button.disabled=false; loadState(); } }
 async function saveThreshold(event) { event.preventDefault(); const value=Number($('threshold').value); if(!Number.isFinite(value)||value<0||value>90){toast('换号阈值必须在 0 到 90 之间',true);return;} try { await api('POST','/api/settings',{threshold:value/100}); toast('换号阈值已保存'); await loadState(); } catch(err) { toast(`保存失败：${err.message}`,true); } }

@@ -33,6 +33,11 @@ type Store interface {
 	// Prune 删除 before 之前的请求记录和事件。
 	Prune(ctx context.Context, before time.Time) error
 
+	// AddKeyUsage 把一个 Key 的用量增量累加到对应 (KeyID, Day, Model) 行。
+	AddKeyUsage(ctx context.Context, u KeyUsage) error
+	// ListKeyUsage 返回全部 Key 用量累计行。
+	ListKeyUsage(ctx context.Context) ([]KeyUsage, error)
+
 	// GetSetting 不存在时返回 ""、nil。
 	GetSetting(ctx context.Context, key string) (string, error)
 	SetSetting(ctx context.Context, key, value string) error

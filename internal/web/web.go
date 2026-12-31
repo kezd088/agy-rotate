@@ -50,7 +50,9 @@ type Config struct {
 	GatewayAdmin http.Handler  // 可选的机器、会话和网关管理 API
 	Gateway      http.Handler  // 可选的远程网关 API，使用机器 token 自己认证
 	PublicAPI    http.Handler  // 可选的 OpenAI 兼容模型接口，挂载在 /v1/
-	Log          *slog.Logger
+	// KeyUsage 返回按调用方 Key 聚合的用量；为空时 /api/state 不带 keyUsage。
+	KeyUsage func(ctx context.Context) ([]model.KeyUsageView, error)
+	Log      *slog.Logger
 }
 
 type server struct {
@@ -125,7 +127,23 @@ func (s *server) routes() http.Handler {
 	}
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
 		st, err := ctl.State(r.Context())
-		s.reply(w, r, st, err)
+		if err != nil {
+			s.reply(w, r, nil, err)
+			return
+		}
+		if s.cfg.KeyUsage == nil {
+			s.reply(w, r, st, nil)
+			return
+		}
+		usage, err := s.cfg.KeyUsage(r.Context())
+		if err != nil {
+			s.reply(w, r, nil, err)
+			return
+		}
+		s.reply(w, r, struct {
+			model.State
+			KeyUsage []model.KeyUsageView `json:"keyUsage"`
+		}{State: st, KeyUsage: usage}, nil)
 	})
 	mux.HandleFunc("GET /api/login/{state}", s.loginStatus)
 	mux.HandleFunc("GET /oauth-callback", s.oauthCallback)

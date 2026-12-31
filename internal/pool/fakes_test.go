@@ -50,6 +50,7 @@ type fakeStore struct {
 	requests  []model.RequestLog
 	settings  map[string]string
 	prunes    []time.Time
+	keyUsage  []model.KeyUsage
 }
 
 func newFakeStore() *fakeStore {
@@ -159,6 +160,19 @@ func (s *fakeStore) AddRequest(_ context.Context, r model.RequestLog) error {
 	defer s.mu.Unlock()
 	s.requests = append(s.requests, r)
 	return nil
+}
+
+func (s *fakeStore) AddKeyUsage(_ context.Context, u model.KeyUsage) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.keyUsage = append(s.keyUsage, u)
+	return nil
+}
+
+func (s *fakeStore) ListKeyUsage(_ context.Context) ([]model.KeyUsage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]model.KeyUsage(nil), s.keyUsage...), nil
 }
 
 func (s *fakeStore) RequestCounts(_ context.Context, since time.Time) (map[string]model.RequestCount, error) {

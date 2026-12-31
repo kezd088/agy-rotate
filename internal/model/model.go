@@ -150,6 +150,46 @@ type RequestCount struct {
 	Errors int `json:"errors"` // Status >= 400 或 0
 }
 
+// KeyUsage 是某个调用方 Key 在一天、一个模型上的用量累计。
+type KeyUsage struct {
+	KeyID            string    `json:"keyId"` // 由 Key 哈希得到，不存明文
+	Day              string    `json:"day"`   // 本地日期 YYYY-MM-DD
+	Model            string    `json:"model"` // 模型名；解析失败时为空
+	Requests         int       `json:"requests"`
+	Errors           int       `json:"errors"`
+	PromptTokens     int       `json:"promptTokens"`
+	CompletionTokens int       `json:"completionTokens"`
+	TotalTokens      int       `json:"totalTokens"`
+	LastUsedAt       time.Time `json:"lastUsedAt,omitempty"`
+}
+
+// KeyUsageCounts 是一段时间内某个 Key 的用量合计。
+type KeyUsageCounts struct {
+	Requests         int `json:"requests"`
+	Errors           int `json:"errors"`
+	PromptTokens     int `json:"promptTokens"`
+	CompletionTokens int `json:"completionTokens"`
+	TotalTokens      int `json:"totalTokens"`
+}
+
+// KeyModelUsage 是某个 Key 在近 7 天里按模型拆分的用量。
+type KeyModelUsage struct {
+	Model string `json:"model"`
+	KeyUsageCounts
+}
+
+// KeyUsageView 是看板展示的一个调用方 Key 的用量视图。
+type KeyUsageView struct {
+	Key        string          `json:"key"` // 打码后的 Key
+	KeyID      string          `json:"keyId"`
+	Active     bool            `json:"active"` // 是否还在 AGY_ROTATE_API_KEYS 里
+	Today      KeyUsageCounts  `json:"today"`
+	Week       KeyUsageCounts  `json:"week"` // 近 7 天，含今天
+	Total      KeyUsageCounts  `json:"total"`
+	LastUsedAt time.Time       `json:"lastUsedAt,omitempty"`
+	Models     []KeyModelUsage `json:"models"`
+}
+
 // OAuthToken 是授权码换取或刷新得到的令牌。
 type OAuthToken struct {
 	AccessToken  string

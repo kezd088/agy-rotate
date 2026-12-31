@@ -19,6 +19,7 @@
       <button class="nav-item active" type="button" data-view="overview"><span aria-hidden="true">⌂</span>总览</button>
       <button class="nav-item" type="button" data-view="accounts"><span aria-hidden="true">◎</span>账号池</button>
       <button class="nav-item" type="button" data-view="machines"><span aria-hidden="true">⌘</span>接入机器</button>
+      <button class="nav-item" type="button" data-view="keys"><span aria-hidden="true">◈</span>调用方 Key</button>
       <button class="nav-item" type="button" data-view="events"><span aria-hidden="true">≋</span>事件日志</button>
       <button class="nav-item" type="button" data-view="settings"><span aria-hidden="true">⚙</span>设置与文档</button>
     </nav>
@@ -64,6 +65,11 @@
         <div id="bootstrap-result" class="token-callout" hidden></div>
         <article class="panel"><div class="table-wrap"><table class="data-table"><caption class="sr-only">接入机器列表</caption><thead><tr><th scope="col">机器</th><th scope="col">状态</th><th scope="col">最后在线</th><th scope="col">客户端版本</th><th scope="col">最近 IP</th><th scope="col">操作</th></tr></thead><tbody id="machines"></tbody></table></div><p id="machines-empty" class="empty-state muted" hidden>还没有接入机器。创建安装 Token 后，在目标机器执行安装命令。</p></article>
         <article class="panel guide-panel"><div class="panel-heading"><div><p class="eyebrow">QUICK START</p><h3>远程机器安装</h3></div></div><ol class="steps"><li>在上方创建一次性安装 Token</li><li>在目标机器执行 <code>agy-rotate client install --server <span id="public-url">当前网关地址</span> --token-stdin</code></li><li>输入 <code>agy</code>，请求会通过中心账号池</li></ol></article>
+      </section>
+
+      <section class="view" data-view-panel="keys" aria-labelledby="keys-heading" hidden>
+        <div class="section-heading"><div><p class="eyebrow">API KEYS</p><h2 id="keys-heading">调用方 Key 用量</h2><p class="muted">按 AGY_ROTATE_API_KEYS 里的每个 Key 统计 /v1/chat/completions 的请求数和 token；从今天升级起开始记账</p></div></div>
+        <article class="panel"><div class="table-wrap"><table class="data-table"><caption class="sr-only">调用方 Key 用量列表</caption><thead><tr><th scope="col">Key</th><th scope="col">今日请求</th><th scope="col">今日 tokens</th><th scope="col">近 7 天请求</th><th scope="col">近 7 天 tokens</th><th scope="col">累计请求</th><th scope="col">累计 tokens</th><th scope="col">近 7 天按模型</th><th scope="col">最近使用</th></tr></thead><tbody id="key-usage"></tbody></table></div><p id="key-usage-empty" class="empty-state muted" hidden>还没有配置调用方 Key</p></article>
       </section>
 
       <section class="view" data-view-panel="events" aria-labelledby="events-heading" hidden>

@@ -200,6 +200,45 @@ func (s *Store) AddRequest(ctx context.Context, r model.RequestLog) error {
 	return err
 }
 
+// AddKeyUsage 把用量增量累加到 (KeyID, Day, Model) 行；last_used_at 取较新的时间。
+func (s *Store) AddKeyUsage(ctx context.Context, u model.KeyUsage) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO key_usage
+		(key_id, day, model, requests, errors, prompt_tokens, completion_tokens, total_tokens, last_used_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (key_id, day, model) DO UPDATE SET
+			requests = requests + excluded.requests,
+			errors = errors + excluded.errors,
+			prompt_tokens = prompt_tokens + excluded.prompt_tokens,
+			completion_tokens = completion_tokens + excluded.completion_tokens,
+			total_tokens = total_tokens + excluded.total_tokens,
+			last_used_at = MAX(COALESCE(last_used_at, excluded.last_used_at), COALESCE(excluded.last_used_at, last_used_at))`,
+		u.KeyID, u.Day, u.Model, u.Requests, u.Errors, u.PromptTokens, u.CompletionTokens, u.TotalTokens, nanos(u.LastUsedAt))
+	return err
+}
+
+// ListKeyUsage 返回全部 Key 用量行，按 KeyID、日期、模型排序。
+func (s *Store) ListKeyUsage(ctx context.Context) ([]model.KeyUsage, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT key_id, day, model, requests, errors, prompt_tokens, completion_tokens, total_tokens, last_used_at
+		FROM key_usage ORDER BY key_id, day, model`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []model.KeyUsage{}
+	for rows.Next() {
+		var (
+			u        model.KeyUsage
+			lastUsed sql.NullInt64
+		)
+		if err := rows.Scan(&u.KeyID, &u.Day, &u.Model, &u.Requests, &u.Errors, &u.PromptTokens, &u.CompletionTokens, &u.TotalTokens, &lastUsed); err != nil {
+			return nil, err
+		}
+		u.LastUsedAt = fromNanos(lastUsed)
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
 // RequestCounts 统计时间不早于 since 的请求；since 为零值时统计全部。
 func (s *Store) RequestCounts(ctx context.Context, since time.Time) (map[string]model.RequestCount, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT email, COUNT(*), SUM(status >= 400 OR status = 0)

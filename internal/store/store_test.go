@@ -439,3 +439,60 @@ func TestConcurrentAccess(t *testing.T) {
 		t.Fatalf("请求总数 %d, want %d", total, want)
 	}
 }
+
+func TestKeyUsageUpsertAndList(t *testing.T) {
+	s := openTest(t)
+	t1 := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	t2 := t1.Add(time.Hour)
+	base := model.KeyUsage{KeyID: "kid1", Day: "2026-12-31", Model: "m-a", Requests: 1, Errors: 0, PromptTokens: 3, CompletionTokens: 2, TotalTokens: 5, LastUsedAt: t1}
+	if err := s.AddKeyUsage(ctx, base); err != nil {
+		t.Fatal(err)
+	}
+	// 同 (key, day, model) 再记一次：累加，last_used_at 取较新的。
+	next := model.KeyUsage{KeyID: "kid1", Day: "2026-12-31", Model: "m-a", Requests: 1, Errors: 1, PromptTokens: 4, CompletionTokens: 1, TotalTokens: 5, LastUsedAt: t2}
+	if err := s.AddKeyUsage(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	// 更早的时间不会把 last_used_at 改小。
+	older := model.KeyUsage{KeyID: "kid1", Day: "2026-12-31", Model: "m-a", Requests: 1, LastUsedAt: t1.Add(-time.Hour)}
+	if err := s.AddKeyUsage(ctx, older); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddKeyUsage(ctx, model.KeyUsage{KeyID: "kid1", Day: "2026-12-30", Model: "m-b", Requests: 2, TotalTokens: 9, LastUsedAt: t2}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ListKeyUsage(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []model.KeyUsage{
+		{KeyID: "kid1", Day: "2026-12-30", Model: "m-b", Requests: 2, TotalTokens: 9, LastUsedAt: t2},
+		{KeyID: "kid1", Day: "2026-12-31", Model: "m-a", Requests: 3, Errors: 1, PromptTokens: 7, CompletionTokens: 3, TotalTokens: 10, LastUsedAt: t2},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v\nwant %+v", got, want)
+	}
+
+	// 重新打开仍保留，版本号和 migrations 一致。
+	path := filepath.Join(t.TempDir(), "k.db")
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.AddKeyUsage(ctx, base); err != nil {
+		t.Fatal(err)
+	}
+	s2.Close()
+	s3, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s3.Close()
+	var v int
+	if err := s3.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil || v != len(migrations) {
+		t.Fatalf("user_version=%d err=%v", v, err)
+	}
+	if rows, err := s3.ListKeyUsage(ctx); err != nil || len(rows) != 1 || rows[0].TotalTokens != 5 {
+		t.Fatalf("重开后: %+v err %v", rows, err)
+	}
+}

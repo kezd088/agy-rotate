@@ -132,6 +132,18 @@ var migrations = []string{
 		detail     TEXT NOT NULL
 	) STRICT;
 	CREATE INDEX audit_events_time ON audit_events (time, id);`,
+	`CREATE TABLE key_usage (
+		key_id            TEXT NOT NULL,
+		day               TEXT NOT NULL,
+		model             TEXT NOT NULL,
+		requests          INTEGER NOT NULL,
+		errors            INTEGER NOT NULL,
+		prompt_tokens     INTEGER NOT NULL,
+		completion_tokens INTEGER NOT NULL,
+		total_tokens      INTEGER NOT NULL,
+		last_used_at      INTEGER,
+		PRIMARY KEY (key_id, day, model)
+	) STRICT;`,
 }
 
 // Open 打开数据库（不存在时创建，所在目录不存在时以 0700 创建），把文件权限收紧到 0600，并执行未完成的迁移。

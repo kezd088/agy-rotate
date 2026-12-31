@@ -240,6 +240,8 @@ func (w *upstreamWriter) finishJSON(status int) {
 	if finish == "" {
 		finish = "stop"
 	}
+	u := openAIUsage{}.orZero(usage)
+	w.usage = &u
 	resp := map[string]any{
 		"id":      w.id,
 		"object":  "chat.completion",
@@ -250,7 +252,7 @@ func (w *upstreamWriter) finishJSON(status int) {
 			"message":       map[string]any{"role": "assistant", "content": text},
 			"finish_reason": finish,
 		}},
-		"usage": openAIUsage{}.orZero(usage),
+		"usage": u,
 	}
 	writeJSON(w.real, status, resp)
 }

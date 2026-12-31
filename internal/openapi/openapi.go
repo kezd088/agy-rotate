@@ -4,6 +4,7 @@ package openapi
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/riba2534/agy-rotate/internal/googleapi"
+	"github.com/riba2534/agy-rotate/internal/model"
 	"github.com/riba2534/agy-rotate/internal/proxy"
 )
 
@@ -35,11 +37,17 @@ var DefaultModels = []string{
 	"gemini-4-hydrogen-low",
 }
 
+// KeyUsageStore 记录按调用方 Key 的用量；为空时不记录。
+type KeyUsageStore interface {
+	AddKeyUsage(ctx context.Context, u model.KeyUsage) error
+}
+
 // Config 是 OpenAI 兼容接口的配置。
 type Config struct {
 	Forwarder *proxy.Forwarder
-	Keys      []string // AGY_ROTATE_API_KEYS；为空时 /v1/* 返回 503
-	Models    []string // AGY_ROTATE_MODELS；为空时用 DefaultModels
+	Keys      []string      // AGY_ROTATE_API_KEYS；为空时 /v1/* 返回 503
+	Models    []string      // AGY_ROTATE_MODELS；为空时用 DefaultModels
+	Usage     KeyUsageStore // 按 Key 用量统计；为空时不记
 	Log       *slog.Logger
 }
 
@@ -67,7 +75,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeOpenAIError(w, http.StatusServiceUnavailable, "service_unavailable", "服务未配置 API Key")
 		return
 	}
-	if !h.authorized(r) {
+	key, ok := h.matchKey(r)
+	if !ok {
 		writeOpenAIError(w, http.StatusUnauthorized, "authentication_error", "缺少或无效的 API Key")
 		return
 	}
@@ -85,32 +94,37 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeOpenAIError(w, http.StatusMethodNotAllowed, "invalid_request_error", "只支持 POST")
 			return
 		}
-		h.chatCompletions(w, r)
+		h.chatCompletions(w, r, key)
 	default:
 		writeOpenAIError(w, http.StatusNotFound, "invalid_request_error", "接口不存在")
 	}
 }
 
-// authorized 用常量时间比较 Bearer key；遍历全部 key，不因为前缀命中提前返回。
-func (h *handler) authorized(r *http.Request) bool {
+// matchKey 用常量时间比较 Bearer key 并返回到底的配置 Key；遍历全部 key，不因为前缀命中提前返回。
+func (h *handler) matchKey(r *http.Request) (string, bool) {
 	auth := strings.TrimSpace(r.Header.Get("Authorization"))
 	scheme, token, ok := strings.Cut(auth, " ")
 	if !ok || !strings.EqualFold(scheme, "Bearer") {
-		return false
+		return "", false
 	}
 	token = strings.TrimSpace(token)
 	if token == "" {
-		return false
+		return "", false
 	}
 	matched := 0
+	hit := ""
 	for _, key := range h.cfg.Keys {
 		key = strings.TrimSpace(key)
 		if key == "" {
 			continue
 		}
-		matched |= subtle.ConstantTimeCompare([]byte(token), []byte(key))
+		eq := subtle.ConstantTimeCompare([]byte(token), []byte(key))
+		if eq == 1 {
+			hit = key
+		}
+		matched |= eq
 	}
-	return matched == 1
+	return hit, matched == 1
 }
 
 func (h *handler) listModels(w http.ResponseWriter, _ *http.Request) {
@@ -134,23 +148,63 @@ type chatMessage struct {
 	Text string
 }
 
-func (h *handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
+// statusWriter 记录写出的状态码，供用量统计判断成功还是错误。
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	if w.status == 0 {
+		w.status = code
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusWriter) Write(p []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+// Unwrap 让 http.NewResponseController 仍能取到底层 Writer 做 Flush。
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *statusWriter) statusCode() int {
+	if w.status == 0 {
+		return http.StatusOK
+	}
+	return w.status
+}
+
+func (h *handler) chatCompletions(w http.ResponseWriter, r *http.Request, key string) {
+	sw := &statusWriter{ResponseWriter: w}
+	var (
+		reqModel string
+		usage    openAIUsage
+	)
+	record := h.cfg.Usage != nil
+	if record {
+		defer func() { h.recordUsage(key, reqModel, sw.statusCode(), usage) }()
+	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxChatBody+1))
 	if err != nil {
-		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "读取请求体失败")
+		writeOpenAIError(sw, http.StatusBadRequest, "invalid_request_error", "读取请求体失败")
 		return
 	}
 	if len(body) > maxChatBody {
-		writeOpenAIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "请求体超过 4MB")
+		writeOpenAIError(sw, http.StatusRequestEntityTooLarge, "invalid_request_error", "请求体超过 4MB")
 		return
 	}
 	req, err := parseChatRequest(body)
 	if err != nil {
-		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
+		writeOpenAIError(sw, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
+	reqModel = req.Model
 	if h.cfg.Forwarder == nil {
-		writeOpenAIError(w, http.StatusServiceUnavailable, "service_unavailable", "转发器未配置")
+		writeOpenAIError(sw, http.StatusServiceUnavailable, "service_unavailable", "转发器未配置")
 		return
 	}
 	path := "/v1internal:generateContent"
@@ -159,7 +213,7 @@ func (h *handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, path, bytes.NewReader(req.Cloud))
 	if err != nil {
-		writeOpenAIError(w, http.StatusInternalServerError, "internal_error", "构造上游请求失败")
+		writeOpenAIError(sw, http.StatusInternalServerError, "internal_error", "构造上游请求失败")
 		return
 	}
 	upReq.RequestURI = path
@@ -167,9 +221,35 @@ func (h *handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// Cloud Code 按 User-Agent 判断客户端许可证；缺省 Go-http-client 会被上游 403 #3501 拒掉。
 	upReq.Header.Set("User-Agent", googleapi.CLIUserAgent())
 
-	uw := newUpstreamWriter(w, req.Model, req.Stream)
+	uw := newUpstreamWriter(sw, req.Model, req.Stream)
 	h.cfg.Forwarder.Forward(uw, upReq, path)
 	uw.finish()
+	if uw.usage != nil {
+		usage = *uw.usage
+	}
+}
+
+// recordUsage 把一次 /v1/chat/completions 请求记到按 Key 的用量表；写库失败不拖慢请求。
+func (h *handler) recordUsage(key, reqModel string, status int, usage openAIUsage) {
+	now := time.Now()
+	u := model.KeyUsage{
+		KeyID:            KeyID(key),
+		Day:              now.Format("2006-01-02"),
+		Model:            reqModel,
+		Requests:         1,
+		PromptTokens:     usage.PromptTokens,
+		CompletionTokens: usage.CompletionTokens,
+		TotalTokens:      usage.TotalTokens,
+		LastUsedAt:       now,
+	}
+	if status >= 400 || status == 0 {
+		u.Errors = 1
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := h.cfg.Usage.AddKeyUsage(ctx, u); err != nil {
+		h.log.Warn("记录 Key 用量失败", "err", err)
+	}
 }
 
 func parseChatRequest(body []byte) (chatRequest, error) {
