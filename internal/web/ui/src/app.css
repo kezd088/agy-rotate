@@ -1,0 +1,29 @@
+/* 全站只引这一个样式文件，主题从 index.css 带进来 */
+@import "./index.css";
+/* CSP 不许运行时插 <style>，几个库原来自己插的样式放在这里：sonner 整份，Base UI 三条（CSPProvider 关掉了它自己插的） */
+@import "sonner/dist/styles.css";
+@source "../index.html";
+@source "../login.html";
+@source "../result.html";
+
+.base-ui-disable-scrollbar {
+  scrollbar-width: none;
+}
+@supports not (scrollbar-width: none) {
+  .base-ui-disable-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+}
+@supports (-webkit-backdrop-filter: none) {
+  @layer {
+    .base-ui-scroll-area-content {
+      --scroll-area-overflow-x-start: initial;
+      --scroll-area-overflow-x-end: initial;
+      --scroll-area-overflow-y-start: initial;
+      --scroll-area-overflow-y-end: initial;
+    }
+  }
+}
+.base-ui-hide-native-reveal::-ms-reveal {
+  display: none;
+}

@@ -14,3 +14,6 @@ client.json
 tools/batch-login/node_modules/
 tools/batch-login/.state/
 tools/batch-login/*.pw
+
+# 前端依赖；构建产物在 internal/web/static，要提交
+/internal/web/ui/node_modules/

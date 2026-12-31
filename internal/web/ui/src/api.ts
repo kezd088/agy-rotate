@@ -1,0 +1,129 @@
+export type Group = "gemini" | "3p"
+export type Counts = {
+  requests: number
+  errors: number
+  promptTokens: number
+  completionTokens: number
+  totalTokens: number
+}
+export type Bucket = {
+  bucketId?: string
+  window?: string
+  remaining: number
+  resetTime?: string
+}
+export type Account = {
+  email: string
+  note?: string
+  status: string
+  statusDetail?: string
+  validationUrl?: string
+  enabled: boolean
+  tierName?: string
+  paidTier?: string
+  quota?: { fetchedAt?: string; groups?: { group: Group; buckets?: Bucket[] }[] }
+  cooldowns?: { group: Group; until: string; reason?: string }[]
+  currentFor?: Group[]
+  checkedAt?: string
+  lastUsedAt?: string
+  requests24h?: { total: number; errors: number }
+  inflight?: number
+  max_concurrent?: number
+}
+export type PoolEvent = {
+  id: number
+  time: string
+  kind: string
+  email?: string
+  group?: Group
+  detail: string
+}
+export type KeyUsage = {
+  name: string
+  key: string
+  keyId: string
+  active: boolean
+  today: Counts
+  week: Counts
+  total: Counts
+  lastUsedAt?: string
+  models: ({ model: string } & Counts)[]
+}
+export type PoolState = {
+  now: string
+  threshold: number
+  current: Partial<Record<Group, string>>
+  accounts: Account[]
+  events: PoolEvent[]
+  keyUsage: KeyUsage[]
+}
+export type Machine = {
+  id: string
+  name?: string
+  enabled: boolean
+  tokenPrefix?: string
+  createdAt?: string
+  lastSeenAt?: string
+  clientVersion?: string
+  lastIp?: string
+  note?: string
+}
+export type Session = { machineId: string; sessionId: string; releasedAt?: string }
+/** manual：授权完不会自己跳回来，要把页面上的授权码贴回来 */
+export type Login = { url: string; state: string; manual?: boolean }
+export type LoginResult = { done: boolean; error?: string; account?: Account }
+
+export class ApiError extends Error {
+  status: number
+  constructor(message: string, status: number) {
+    super(message)
+    this.status = status
+  }
+}
+
+const { authEnabled, proxyAddr } = document.body.dataset
+/** 没启用管理员登录时，登录、退出和机器这几个接口都不存在 */
+export const AUTH = authEnabled !== "false"
+/** 本机代理的地址，服务端写在页面上 */
+export const PROXY = `http://${proxyAddr || "<代理地址>"}`
+
+const csrfToken = () =>
+  decodeURIComponent(
+    document.cookie
+      .split(";")
+      .map((one) => one.trim())
+      .find((one) => one.startsWith("agy_rotate_csrf="))
+      ?.slice("agy_rotate_csrf=".length) ?? ""
+  )
+
+export async function api<T = unknown>(
+  method: "GET" | "POST" | "DELETE",
+  path: string,
+  body?: unknown
+): Promise<T> {
+  const headers: Record<string, string> = { "X-Agy-Rotate": "1" }
+  if (body !== undefined) headers["Content-Type"] = "application/json"
+  if (method !== "GET") headers["X-Agy-CSRF"] = csrfToken()
+  let response: Response
+  try {
+    response = await fetch(path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      cache: "no-store",
+    })
+  } catch {
+    throw new ApiError("连不上服务", 0)
+  }
+  const data = await response.json().catch(() => null)
+  if (response.status === 401 && !path.startsWith("/api/auth/")) {
+    location.href = "/login"
+    throw new ApiError("登录已过期", 401)
+  }
+  if (!response.ok)
+    throw new ApiError(data?.error || `HTTP ${response.status}`, response.status)
+  return data as T
+}
+
+export const whyOf = (error: unknown) =>
+  error instanceof Error ? error.message : String(error)
