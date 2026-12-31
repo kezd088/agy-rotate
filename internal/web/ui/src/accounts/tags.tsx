@@ -22,6 +22,10 @@ export function StatusTag({ a }: { a: Account }) {
   return <Tag of={[{ name: "已禁用", tone: "neutral" }, status]} />
 }
 
+/** 关掉路由的号：不接新请求，仍检查刷新额度 */
+export const RoutingTag = ({ a }: { a: Account }) =>
+  a.routing_off ? <Tag tone="neutral">不参与路由</Tag> : null
+
 /** 这个号要去哪验证；不用验证的是 null */
 export const verifyUrl = (a: Account) =>
   a.status === "validation_required" ? safeUrl(a.validationUrl) : null

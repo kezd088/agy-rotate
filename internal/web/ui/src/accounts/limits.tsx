@@ -57,6 +57,13 @@ export function EditLimits({ of, onClose }: { of: Account; onClose: () => void }
     weight: Number(weight.trim()),
     factor: factor.trim() ? Number(factor.trim()) : 0,
   }
+  // 填 0 时用全局上限；当前本来就跟随全局时才知道那个数是多少
+  const limit =
+    next.concurrency > 0 ? next.concurrency : was.concurrency === 0 ? (of.max_concurrent ?? 0) : 0
+  const base = !badFactor && next.factor > 0 ? next.factor : limit
+  const capacity =
+    !badWeight && !badFactor && base > 0 ? Math.round(base * next.weight * 1000) / 1000 : 0
+  const num = (n: number) => String(Math.round(n * 1000) / 1000)
   const dirty =
     next.priority !== was.priority ||
     next.concurrency !== was.concurrency ||
@@ -134,7 +141,10 @@ export function EditLimits({ of, onClose }: { of: Account; onClose: () => void }
               onChange={(e) => setWeight(e.target.value)}
             />
           </InputGroup>
-          <FieldDescription>同优先级之间按份数分流量，默认 1；2 就是别的号的两倍</FieldDescription>
+          <FieldDescription>
+            同优先级之间按份数分流量，默认 1；2 就是别的号的两倍
+            {capacity > 0 && `；有效容量 ${num(capacity)}（${num(base)} × ${next.weight}）`}
+          </FieldDescription>
         </Field>
         <Field data-invalid={tried && !!badFactor} data-user-content>
           <div className="flex h-5 items-center justify-between gap-2">
@@ -154,7 +164,13 @@ export function EditLimits({ of, onClose }: { of: Account; onClose: () => void }
             />
           </InputGroup>
           <FieldDescription>
-            算这个号有多满时用的容量，不改变最大并发；空着或 0 就是按最大并发数算
+            {badFactor
+              ? "算这个号有多满时用的容量，不改变最大并发；空着或 0 就是按最大并发数算"
+              : next.factor > 0
+                ? `按 ${num(next.factor)} 算，不改变最大并发`
+                : limit > 0
+                  ? `空着或 0 就按最大并发 ${limit} 算，不改变最大并发`
+                  : "空着或 0 就按全局最大并发算，不改变最大并发"}
           </FieldDescription>
         </Field>
         <Field data-user-content>

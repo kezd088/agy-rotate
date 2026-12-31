@@ -1,5 +1,5 @@
 import type { Account, Group } from "@/api"
-import { CurrentTag, StatusTag, VerifyKey } from "@/accounts/tags"
+import { CurrentTag, RoutingTag, StatusTag, VerifyKey } from "@/accounts/tags"
 import {
   ActivityIcon,
   ChartIcon,
@@ -66,13 +66,14 @@ export const columnsOf = (now: number, threshold: number): Column<Account>[] => 
     id: "status",
     name: "状态",
     icon: ActivityIcon,
-    size: 120,
+    size: 176,
     // 能用的排前面，其余照状态的名字挨在一起
     sort: (a) => (isUsable(a) ? "0" : a.enabled ? `1${statusOf(a.status).name}` : "2"),
     cell: (a) => (
       <Pair>
         <StatusTag a={a} />
         <VerifyKey a={a} />
+        <RoutingTag a={a} />
       </Pair>
     ),
     bone: <Bone.Tag />,
