@@ -154,9 +154,10 @@ const columnsOf = (
       k.children || isGone(k) ? (
         <None />
       ) : (
-        <span className="flex w-full min-w-0 items-center gap-1 font-mono text-xs">
+        <span className="block min-w-0 pr-7 font-mono text-xs">
           <Clip>{k.key}</Clip>
-          <span {...HELD} className="ml-auto shrink-0">
+          {/* 钉在格子右边，每一行的键对成一列；格子自己是定位的参照 */}
+          <span {...HELD} className="absolute inset-y-0 right-3 flex items-center">
             <IconKey
               icon={CopyIcon}
               name="复制完整 Key"
