@@ -422,22 +422,31 @@ func TestValidationErrorsAreErrInvalid(t *testing.T) {
 func TestSetLimits(t *testing.T) {
 	e := newEnv(t, []model.Account{acct("a@x", pro(1, 1)), acct("b@x", pro(1, 1))})
 	ctx := context.Background()
-	for _, bad := range [][2]int{{-1, 0}, {1000, 0}, {0, -1}, {0, 101}} {
-		if err := e.p.SetLimits(ctx, "a@x", bad[0], bad[1]); !errors.Is(err, model.ErrInvalid) {
-			t.Fatalf("SetLimits(%d, %d) 应返回 ErrInvalid，得到 %v", bad[0], bad[1], err)
+	ok := model.AccountLimits{Priority: 2, MaxConcurrency: 5, Weight: 3, LoadFactor: 1.5, RoutingOff: true}
+	for _, bad := range []model.AccountLimits{
+		{Priority: -1, Weight: 1}, {Priority: 1000, Weight: 1},
+		{MaxConcurrency: -1, Weight: 1}, {MaxConcurrency: 101, Weight: 1},
+		{Weight: 0}, {Weight: 1001}, {LoadFactor: -1, Weight: 1}, {LoadFactor: 0.05, Weight: 1}, {LoadFactor: 1001, Weight: 1},
+	} {
+		if err := e.p.SetLimits(ctx, "a@x", bad); !errors.Is(err, model.ErrInvalid) {
+			t.Fatalf("SetLimits(%+v) 应返回 ErrInvalid，得到 %v", bad, err)
 		}
 	}
 	eq(t, "参数不对时不改字段", e.st.account(t, "a@x").Priority, 0)
-	if err := e.p.SetLimits(ctx, "nobody@x", 0, 0); !errors.Is(err, model.ErrNotFound) {
+	if err := e.p.SetLimits(ctx, "nobody@x", ok); !errors.Is(err, model.ErrNotFound) {
 		t.Fatalf("账号不存在应返回 ErrNotFound，得到 %v", err)
 	}
 
-	if err := e.p.SetLimits(ctx, "a@x", 2, 5); err != nil {
+	if err := e.p.SetLimits(ctx, "a@x", ok); err != nil {
 		t.Fatal(err)
 	}
-	eq(t, "Store 优先级", e.st.account(t, "a@x").Priority, 2)
-	eq(t, "Store 最大并发", e.st.account(t, "a@x").MaxConcurrency, 5)
-	eq(t, "事件", e.lastDetail(model.EventAccount), "账号 a@x 的调度设为：优先级 2，最大并发最多 5 个")
+	got := e.st.account(t, "a@x")
+	eq(t, "Store 优先级", got.Priority, 2)
+	eq(t, "Store 最大并发", got.MaxConcurrency, 5)
+	eq(t, "Store 权重", got.Weight, 3)
+	eq(t, "Store 负载系数", got.LoadFactor, 1.5)
+	eq(t, "Store 路由开关", got.RoutingOff, true)
+	eq(t, "事件", e.lastDetail(model.EventAccount), "账号 a@x 的调度设为：优先级 2，最大并发最多 5 个，权重 3，负载系数按 1.5 算，不参与路由")
 	s, err := e.p.State(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -446,22 +455,28 @@ func TestSetLimits(t *testing.T) {
 		if a.Email == "a@x" {
 			eq(t, "看板优先级", a.Priority, 2)
 			eq(t, "看板生效上限", a.MaxConcurrent, 5)
+			eq(t, "看板权重", a.Weight, 3)
+			eq(t, "看板负载系数", a.LoadFactor, 1.5)
+			eq(t, "看板路由开关", a.RoutingOff, true)
+		}
+		if a.Email == "b@x" {
+			eq(t, "没设权重的账号看板显示 1", a.Weight, 1)
 		}
 	}
 	// 改回同样的值不重复写事件
 	before := len(e.st.eventsOf(model.EventAccount))
-	if err := e.p.SetLimits(ctx, "a@x", 2, 5); err != nil {
+	if err := e.p.SetLimits(ctx, "a@x", ok); err != nil {
 		t.Fatal(err)
 	}
 	eq(t, "值没变不写事件", len(e.st.eventsOf(model.EventAccount)), before)
 	// 最大并发 0 表示跟随全局
-	if err := e.p.SetLimits(ctx, "a@x", 0, 0); err != nil {
+	if err := e.p.SetLimits(ctx, "a@x", model.AccountLimits{Weight: 1}); err != nil {
 		t.Fatal(err)
 	}
 	eq(t, "跟随全局", e.p.limitOf("a@x"), defaultAccountMaxConcurrent)
 
 	// 重登/重导入保留调度设置
-	if err := e.p.SetLimits(ctx, "a@x", 3, 4); err != nil {
+	if err := e.p.SetLimits(ctx, "a@x", ok); err != nil {
 		t.Fatal(err)
 	}
 	item := model.ImportItem{Email: "a@x", RefreshToken: "r2", AccessToken: atPrefix + "a@x#1", AccessExpiry: t0.Add(time.Hour)}
@@ -469,7 +484,10 @@ func TestSetLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.p.tasks.Wait()
-	got := e.st.account(t, "a@x")
-	eq(t, "重导入保留优先级", got.Priority, 3)
-	eq(t, "重导入保留最大并发", got.MaxConcurrency, 4)
+	got = e.st.account(t, "a@x")
+	eq(t, "重导入保留优先级", got.Priority, 2)
+	eq(t, "重导入保留最大并发", got.MaxConcurrency, 5)
+	eq(t, "重导入保留权重", got.Weight, 3)
+	eq(t, "重导入保留负载系数", got.LoadFactor, 1.5)
+	eq(t, "重导入保留路由开关", got.RoutingOff, true)
 }

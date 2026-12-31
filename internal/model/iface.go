@@ -111,9 +111,9 @@ type Controller interface {
 	AddAccount(ctx context.Context, tok OAuthToken, note, proxyURL string) (AccountView, error)
 	// SetProxy 设置或清除（空串）账号的出网代理。格式不对、代理已被别的账号占用时返回 ErrInvalid。
 	SetProxy(ctx context.Context, email, proxyURL string) error
-	// SetLimits 设置账号的调度优先级和最大并发；优先级越小越先被选中，最大并发 0 表示用全局上限。
+	// SetLimits 设置账号的调度：优先级、最大并发、权重、负载系数、路由开关。
 	// 超出范围时返回 ErrInvalid。
-	SetLimits(ctx context.Context, email string, priority, maxConcurrency int) error
+	SetLimits(ctx context.Context, email string, limits AccountLimits) error
 	// Import 批量新增或更新账号，Recheck 在后台进行。
 	Import(ctx context.Context, items []ImportItem) (ImportResult, error)
 	// SetThreshold 设置换号阈值，范围 [0, 0.9]。

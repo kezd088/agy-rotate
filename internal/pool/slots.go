@@ -159,9 +159,9 @@ func (p *Pool) takeSlot(ctx context.Context, group model.Group, skip map[string]
 // candidate 是一个有空槽的可用账号，before 定义挑选顺序。
 type candidate struct {
 	email    string
-	priority int  // 越小越先
-	low      bool // 剩余额度不高于阈值，只在没有更好的空闲账号时使用
-	load     int
+	priority int     // 越小越先
+	low      bool    // 剩余额度不高于阈值，只在没有更好的空闲账号时使用
+	load     float64 // 占满这一份的预计占用 = (在途 + 1) / 有效容量；容量含最大并发、负载系数、权重
 	rem      float64
 	lastUsed time.Time
 	seq      int64
@@ -173,7 +173,7 @@ func (c candidate) before(o candidate) bool {
 	}
 	return cmp.Or(
 		cmp.Compare(c.priority, o.priority),
-		cmp.Compare(c.load, o.load), // 各账号上限相同时，比较在途数等于比较占用比例；设了不同上限也只看绝对数
+		cmp.Compare(c.load, o.load), // 按下一次请求的占用比例比：权重大、容量大的号在途更多之前都先被选中
 		cmp.Compare(o.rem, c.rem),
 		c.lastUsed.Compare(o.lastUsed),
 		cmp.Compare(c.seq, o.seq),
@@ -192,13 +192,13 @@ func (p *Pool) idlest(g model.Group, skip map[string]bool, now time.Time) (email
 			if p.blocked(a.Email, skip) != "" {
 				continue
 			}
-			c.load = l.infer + l.other
+			c.load = float64(l.infer + l.other + 1)
 		} else {
 			rem, why := p.eligible(a.Email, g, skip, now)
 			if why != "" {
 				continue
 			}
-			c.load, c.rem, c.low, c.lastUsed = l.infer, rem, rem <= p.threshold, a.LastUsedAt
+			c.load, c.rem, c.low, c.lastUsed = float64(l.infer+1)/p.capacityOf(a), rem, rem <= p.threshold, a.LastUsedAt
 		}
 		usable = true
 		if p.full(a.Email, g) {
@@ -222,6 +222,27 @@ func (p *Pool) limitOf(email string) int {
 		return a.MaxConcurrency
 	}
 	return p.cfg.AccountMaxConcurrent
+}
+
+// weightOf 返回账号的调度权重：没设（0）按 1 算。
+func weightOf(a *model.Account) int {
+	if a.Weight > 0 {
+		return a.Weight
+	}
+	return 1
+}
+
+// capacityOf 返回选号时的有效容量：负载系数（设了的话）或生效的并发上限，再乘权重。
+// 它只用来比较谁更空，不改变硬上限（full 仍看 limitOf）。调用方持有 p.mu。
+func (p *Pool) capacityOf(a *model.Account) float64 {
+	capacity := float64(p.limitOf(a.Email))
+	if a.LoadFactor > 0 {
+		capacity = a.LoadFactor
+	}
+	if capacity <= 0 {
+		capacity = 1
+	}
+	return capacity * float64(weightOf(a))
 }
 
 // occupy 占用一个槽，调用方持有 p.mu 并已确认没有满槽。

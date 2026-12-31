@@ -607,7 +607,7 @@ func TestAcquireRespectsPerAccountMaxConcurrency(t *testing.T) {
 	eq(t, "limited 在途", byEmail["limited@x"].Inflight, 1)
 
 	// 把上限改成 2 后能占 2 个并发槽
-	if err := e.p.SetLimits(ctx, "limited@x", 0, 2); err != nil {
+	if err := e.p.SetLimits(ctx, "limited@x", model.AccountLimits{Priority: 0, MaxConcurrency: 2, Weight: 1}); err != nil {
 		t.Fatal(err)
 	}
 	l2, release2, err := e.p.AcquireFor(ctx, "limited@x", gem)
@@ -617,5 +617,107 @@ func TestAcquireRespectsPerAccountMaxConcurrency(t *testing.T) {
 	defer release2()
 	if _, _, err := e.p.AcquireFor(ctx, "limited@x", gem); !errors.Is(err, model.ErrAccountBusy) {
 		t.Fatalf("上限 2 已占满应返回 ErrAccountBusy，得到 %v", err)
+	}
+}
+
+func TestAcquireRespectsWeight(t *testing.T) {
+	fat := acct("a@x", pro(1, 1))
+	fat.MaxConcurrency = 10
+	fat.Weight = 2
+	thin := acct("b@x", pro(1, 1))
+	thin.MaxConcurrency = 10
+	thin.Weight = 1
+	e := newEnv(t, []model.Account{fat, thin})
+	var releases []func()
+	defer func() {
+		for _, release := range releases {
+			release()
+		}
+	}()
+	// 权重 2:1：a 在途 2 个时与 b 1 个一样空（并列时轮给更久没被选中的那个），a 拿 2/3 的请求
+	want := []string{"a@x", "b@x", "a@x", "a@x", "b@x", "a@x", "a@x", "b@x"}
+	for i, w := range want {
+		email, release := e.acquire(t, gem)
+		eq(t, fmt.Sprintf("第 %d 个", i+1), email, w)
+		releases = append(releases, release)
+	}
+}
+
+func TestAcquireRespectsLoadFactor(t *testing.T) {
+	small := acct("a@x", pro(1, 1))
+	small.MaxConcurrency = 10
+	small.LoadFactor = 1
+	big := acct("b@x", pro(1, 1))
+	big.MaxConcurrency = 10
+	big.LoadFactor = 4
+	e := newEnv(t, []model.Account{small, big})
+	var releases []func()
+	defer func() {
+		for _, release := range releases {
+			release()
+		}
+	}()
+	// 负载系数 1:4：b 在途 4 个才和 a 1 个一样满，一共 b 拿 4/5
+	want := []string{"b@x", "b@x", "b@x", "a@x", "b@x", "b@x", "b@x", "b@x", "a@x", "b@x"}
+	for i, w := range want {
+		email, release := e.acquire(t, gem)
+		eq(t, fmt.Sprintf("第 %d 个", i+1), email, w)
+		releases = append(releases, release)
+	}
+	// 负载系数只影响谁更空，不放开硬上限
+	hard := acct("c@x", pro(1, 1))
+	hard.MaxConcurrency = 1
+	hard.LoadFactor = 100
+	e2 := newEnv(t, []model.Account{hard})
+	if _, release := e2.acquire(t, gem); release == nil {
+		t.Fatal("第 1 个应成功")
+	} else {
+		defer release()
+	}
+}
+
+func TestRoutingOffSkipsAccount(t *testing.T) {
+	ctx := context.Background()
+	on := acct("a@x", pro(1, 1))
+	off := acct("b@x", pro(1, 1))
+	e := newEnv(t, []model.Account{on, off})
+	// 关掉 b 的路由开关：只选 a
+	if err := e.p.SetLimits(ctx, "b@x", model.AccountLimits{Weight: 1, RoutingOff: true}); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		email, release := e.acquire(t, gem)
+		eq(t, "不参与路由的号不被选", email, "a@x")
+		release()
+	}
+	if _, _, err := e.p.AcquireFor(ctx, "b@x", gem); !errors.Is(err, model.ErrNotFound) && !strings.Contains(err.Error(), "不参与路由") {
+		t.Fatalf("指定不参与路由的号应报不可用：%v", err)
+	}
+	if _, err := e.p.LeaseFor(ctx, "b@x", gem); err == nil || !strings.Contains(err.Error(), "不参与路由") {
+		t.Fatalf("LeaseFor 不参与路由的号应报不可用：%v", err)
+	}
+	if _, err := e.p.Pick(ctx, gem, nil); err != nil || e.st.account(t, "b@x").RoutingOff != true {
+		t.Fatalf("Pick 不应选到不参与路由的号：%v", err)
+	}
+	// 只有一个号且它不参与路由：没有可用账号
+	e2 := newEnv(t, []model.Account{acct("only@x", pro(1, 1))})
+	if err := e2.p.SetLimits(ctx, "only@x", model.AccountLimits{Weight: 1, RoutingOff: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e2.p.Acquire(ctx, gem, nil); !errors.Is(err, model.ErrNoAccount) {
+		t.Fatalf("全不参与路由应返回 ErrNoAccount，得到 %v", err)
+	}
+	// 打开路由开关后恢复可选
+	if err := e.p.SetLimits(ctx, "b@x", model.AccountLimits{Weight: 1}); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for range 4 {
+		email, release := e.acquire(t, gem)
+		seen[email] = true
+		release()
+	}
+	if !seen["b@x"] {
+		t.Fatal("打开路由开关后 b@x 应重新参与选号")
 	}
 }

@@ -88,6 +88,8 @@ func (p *Pool) blocked(email string, skip map[string]bool) string {
 		return "已不在池中"
 	case !a.Enabled:
 		return "已禁用"
+	case a.RoutingOff:
+		return "不参与路由"
 	case p.proxyErrs[email] != "":
 		return "代理连不上"
 	case a.Status != model.StatusActive:

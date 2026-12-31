@@ -421,17 +421,25 @@ func (s *server) setProxy(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) setLimits(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Priority       *int `json:"priority"`
-		MaxConcurrency *int `json:"maxConcurrency"`
+		Priority       *int     `json:"priority"`
+		MaxConcurrency *int     `json:"maxConcurrency"`
+		Weight         *int     `json:"weight"`
+		LoadFactor     *float64 `json:"loadFactor"`
+		RoutingOff     *bool    `json:"routingOff"`
 	}
 	if !decodeJSON(w, r, maxBody, &body) {
 		return
 	}
-	if body.Priority == nil || body.MaxConcurrency == nil {
-		writeError(w, http.StatusBadRequest, "缺少 priority 或 maxConcurrency 字段")
+	if body.Priority == nil || body.MaxConcurrency == nil || body.Weight == nil ||
+		body.LoadFactor == nil || body.RoutingOff == nil {
+		writeError(w, http.StatusBadRequest, "缺少 priority、maxConcurrency、weight、loadFactor 或 routingOff 字段")
 		return
 	}
-	s.reply(w, r, nil, s.cfg.Ctl.SetLimits(r.Context(), r.PathValue("email"), *body.Priority, *body.MaxConcurrency))
+	limits := model.AccountLimits{
+		Priority: *body.Priority, MaxConcurrency: *body.MaxConcurrency, Weight: *body.Weight,
+		LoadFactor: *body.LoadFactor, RoutingOff: *body.RoutingOff,
+	}
+	s.reply(w, r, nil, s.cfg.Ctl.SetLimits(r.Context(), r.PathValue("email"), limits))
 }
 
 func (s *server) setSettings(w http.ResponseWriter, r *http.Request) {

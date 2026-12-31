@@ -185,6 +185,21 @@ export function AccountDrawer({
                 <Line name="优先级">
                   {a.priority ? <Figure>{a.priority}</Figure> : <None />}
                 </Line>
+                {(a.weight ?? 1) !== 1 && (
+                  <Line name="权重">
+                    <Figure>{a.weight}</Figure>
+                  </Line>
+                )}
+                {(a.load_factor ?? 0) > 0 && (
+                  <Line name="负载系数">
+                    <Figure>{a.load_factor}</Figure>
+                  </Line>
+                )}
+                {a.routing_off && (
+                  <Line name="路由">
+                    <Clip>不参与路由</Clip>
+                  </Line>
+                )}
                 <Line name="冷却">
                   {a.cooldowns?.length ? (
                     <Clip>

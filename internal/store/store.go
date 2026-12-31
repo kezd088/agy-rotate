@@ -175,6 +175,9 @@ var migrations = []string{
 	`ALTER TABLE accounts ADD COLUMN proxy_url TEXT NOT NULL DEFAULT '';`,
 	`ALTER TABLE accounts ADD COLUMN priority INTEGER NOT NULL DEFAULT 0;
 	ALTER TABLE accounts ADD COLUMN max_concurrency INTEGER NOT NULL DEFAULT 0;`,
+	`ALTER TABLE accounts ADD COLUMN weight INTEGER NOT NULL DEFAULT 1;
+	ALTER TABLE accounts ADD COLUMN load_factor REAL NOT NULL DEFAULT 0;
+	ALTER TABLE accounts ADD COLUMN routing_off INTEGER NOT NULL DEFAULT 0;`,
 }
 
 // Open 打开数据库（不存在时创建，所在目录不存在时以 0700 创建），把文件权限收紧到 0600，并执行未完成的迁移。

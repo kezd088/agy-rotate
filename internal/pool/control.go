@@ -94,6 +94,7 @@ func (p *Pool) view(a *model.Account, counts map[string]model.RequestCount, now 
 		ValidationURL: a.ValidationURL, Enabled: a.Enabled, TierName: a.TierName, PaidTier: a.PaidTier,
 		Quota: a.Quota, CheckedAt: a.CheckedAt, LastUsedAt: a.LastUsedAt, Requests24h: counts[a.Email],
 		Inflight: p.loads[a.Email].infer, MaxConcurrent: p.limitOf(a.Email), MaxConcurrency: a.MaxConcurrency, Priority: a.Priority,
+		Weight: weightOf(a), LoadFactor: a.LoadFactor, RoutingOff: a.RoutingOff,
 		Proxy: model.ProxyLabel(a.ProxyURL), ProxyError: p.proxyErrs[a.Email],
 	}
 	for _, g := range model.Groups {
@@ -355,7 +356,7 @@ func (p *Pool) prepareImport(items []model.ImportItem, now time.Time) ([]string,
 		}
 		j, seen := index[it.Email]
 		if !seen {
-			a := model.Account{Email: it.Email, Enabled: true, Status: model.StatusActive, CreatedAt: now}
+			a := model.Account{Email: it.Email, Enabled: true, Status: model.StatusActive, CreatedAt: now, Weight: 1}
 			if old := p.accounts[it.Email]; old != nil {
 				a = *old
 			} else if it.RefreshToken == "" {
@@ -519,29 +520,46 @@ func (p *Pool) SetProxy(ctx context.Context, email, proxyURL string) error {
 	return nil
 }
 
-// SetLimits 设置账号的调度优先级和最大并发：优先级越小越先被选中；
-// 最大并发 0 表示沿用全局上限。超出允许范围返回 ErrInvalid，不改任何字段。
-func (p *Pool) SetLimits(ctx context.Context, email string, priority, maxConcurrency int) error {
-	if priority < 0 || priority > maxPriority {
+// SetLimits 设置账号的调度：优先级（越小越先）、最大并发（0 沿用全局）、权重、负载系数（0 按最大并发数）和路由开关。
+// 超出允许范围返回 ErrInvalid，不改任何字段。
+func (p *Pool) SetLimits(ctx context.Context, email string, limits model.AccountLimits) error {
+	if limits.Priority < 0 || limits.Priority > maxPriority {
 		return fmt.Errorf("%w：优先级要在 0 到 %d 之间", model.ErrInvalid, maxPriority)
 	}
-	if maxConcurrency < 0 || maxConcurrency > maxAccountConcurrency {
+	if limits.MaxConcurrency < 0 || limits.MaxConcurrency > maxAccountConcurrency {
 		return fmt.Errorf("%w：最大并发要在 0 到 %d 之间（0 表示跟随全局）", model.ErrInvalid, maxAccountConcurrency)
+	}
+	if limits.Weight < 1 || limits.Weight > maxWeight {
+		return fmt.Errorf("%w：权重要在 1 到 %d 之间", model.ErrInvalid, maxWeight)
+	}
+	if limits.LoadFactor < 0 || limits.LoadFactor > maxLoadFactor || (limits.LoadFactor > 0 && limits.LoadFactor < 0.1) {
+		return fmt.Errorf("%w：负载系数要么是 0（按最大并发数），要么在 0.1 到 %d 之间", model.ErrInvalid, maxLoadFactor)
 	}
 	var changed bool
 	if err := p.update(email, func(a *model.Account) {
-		changed = a.Priority != priority || a.MaxConcurrency != maxConcurrency
-		a.Priority, a.MaxConcurrency = priority, maxConcurrency
+		changed = a.Priority != limits.Priority || a.MaxConcurrency != limits.MaxConcurrency ||
+			a.Weight != limits.Weight || a.LoadFactor != limits.LoadFactor || a.RoutingOff != limits.RoutingOff
+		a.Priority, a.MaxConcurrency, a.Weight, a.LoadFactor, a.RoutingOff =
+			limits.Priority, limits.MaxConcurrency, limits.Weight, limits.LoadFactor, limits.RoutingOff
 	}); err != nil {
 		return err
 	}
 	if changed {
 		concurrency := "跟随全局"
-		if maxConcurrency > 0 {
-			concurrency = fmt.Sprintf("最多 %d 个", maxConcurrency)
+		if limits.MaxConcurrency > 0 {
+			concurrency = fmt.Sprintf("最多 %d 个", limits.MaxConcurrency)
+		}
+		capacity := "按最大并发数"
+		if limits.LoadFactor > 0 {
+			capacity = fmt.Sprintf("按 %g 算", limits.LoadFactor)
+		}
+		routing := "可调度"
+		if limits.RoutingOff {
+			routing = "不参与路由"
 		}
 		p.addEvent(model.EventAccount, email, "",
-			fmt.Sprintf("账号 %s 的调度设为：优先级 %d，最大并发%s", email, priority, concurrency))
+			fmt.Sprintf("账号 %s 的调度设为：优先级 %d，最大并发%s，权重 %d，负载系数%s，%s",
+				email, limits.Priority, concurrency, limits.Weight, capacity, routing))
 	}
 	return nil
 }

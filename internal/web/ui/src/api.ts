@@ -34,6 +34,12 @@ export type Account = {
   max_concurrency?: number
   /** 调度优先级，越小越先被选中；默认 0 */
   priority?: number
+  /** 调度权重，至少 1；越大分到的流量越多 */
+  weight?: number
+  /** 负载系数；0 表示按最大并发数 */
+  load_factor?: number
+  /** true 表示不参与路由（仍检查、刷新额度） */
+  routing_off?: boolean
 }
 export type PoolEvent = {
   id: number

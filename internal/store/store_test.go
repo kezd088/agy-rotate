@@ -67,6 +67,9 @@ func sampleAccount(email string) model.Account {
 		Note:           "P20 印度",
 		Priority:       3,
 		MaxConcurrency: 5,
+		Weight:         4,
+		LoadFactor:     1.5,
+		RoutingOff:     true,
 		Quota: &model.Quota{FetchedAt: base, Groups: []model.GroupQuota{
 			{Group: model.GroupGemini, DisplayName: "Gemini Models", Buckets: []model.Bucket{
 				{BucketID: "gemini-weekly", Window: "weekly", Remaining: 0.99943167, ResetTime: base.Add(72 * time.Hour)},
@@ -601,7 +604,7 @@ func TestCallTotalsAndHours(t *testing.T) {
 	}
 }
 
-// 旧版数据库（user_version=5，没有 proxy_url、priority、max_concurrency 列）打开后自动迁移，原账号和设置都在，代理和调度字段默认为空。
+// 旧版数据库（user_version=5，没有 proxy_url、priority 等调度列）打开后自动迁移，原账号和设置都在，代理为空、权重默认 1、其余调度字段为默认。
 func TestMigrationAddsProxyColumnKeepsOldAccounts(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "old.db")
 	db, err := sql.Open("sqlite", "file:"+path)
@@ -641,7 +644,8 @@ func TestMigrationAddsProxyColumnKeepsOldAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("迁移后原账号不见了：%v", err)
 	}
-	if a.ProxyURL != "" || a.Priority != 0 || a.MaxConcurrency != 0 || a.RefreshToken != "rt-old" || a.Note != "旧号" || !a.Enabled || a.Status != model.StatusActive {
+	if a.ProxyURL != "" || a.Priority != 0 || a.MaxConcurrency != 0 || a.Weight != 1 || a.LoadFactor != 0 || a.RoutingOff ||
+		a.RefreshToken != "rt-old" || a.Note != "旧号" || !a.Enabled || a.Status != model.StatusActive {
 		t.Fatalf("迁移后账号内容不对：%+v", a)
 	}
 	if got, _ := s.GetSetting(ctx, "current.gemini"); got != "old@example.com" {
@@ -652,10 +656,14 @@ func TestMigrationAddsProxyColumnKeepsOldAccounts(t *testing.T) {
 	a.ProxyURL = "http://u:p@127.0.0.1:18080"
 	a.Priority = 2
 	a.MaxConcurrency = 4
+	a.Weight = 3
+	a.LoadFactor = 2.5
+	a.RoutingOff = true
 	if err := s.UpsertAccount(ctx, a); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := s.GetAccount(ctx, "old@example.com"); err != nil || got.ProxyURL != a.ProxyURL || got.Priority != 2 || got.MaxConcurrency != 4 {
+	if got, err := s.GetAccount(ctx, "old@example.com"); err != nil || got.ProxyURL != a.ProxyURL || got.Priority != 2 ||
+		got.MaxConcurrency != 4 || got.Weight != 3 || got.LoadFactor != 2.5 || !got.RoutingOff {
 		t.Fatalf("代理/调度字段往返失败：%+v err %v", got, err)
 	}
 }

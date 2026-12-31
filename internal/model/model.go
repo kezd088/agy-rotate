@@ -100,6 +100,9 @@ type Account struct {
 	Note           string    `json:"note,omitempty"`            // 备注，例如 "P20 印度"
 	Priority       int       `json:"priority,omitempty"`        // 调度优先级，越小越先被选中；0 是默认
 	MaxConcurrency int       `json:"max_concurrency,omitempty"` // 账号自己的推理并发上限；0 表示用全局上限
+	Weight         int       `json:"weight,omitempty"`          // 调度权重，1–1000；0 和 1 等价，越大分到的流量越多
+	LoadFactor     float64   `json:"load_factor,omitempty"`     // 负载系数，参与选号时的容量口径；0 表示按最大并发数
+	RoutingOff     bool      `json:"routing_off,omitempty"`     // 路由开关关掉（不参与路由）；仍然检查、刷新额度
 	Quota          *Quota    `json:"quota,omitempty"`
 	CheckedAt      time.Time `json:"checkedAt,omitzero"` // 最近一次 loadCodeAssist/额度检查的时间
 	LastUsedAt     time.Time `json:"lastUsedAt,omitzero"`
@@ -354,6 +357,18 @@ type AccountView struct {
 	MaxConcurrent  int          `json:"max_concurrent"`  // 该账号实际生效的单号推理并发上限（账号自己的或全局的）
 	MaxConcurrency int          `json:"max_concurrency"` // 账号自己设的最大并发；0 表示跟随全局上限（编辑时回填用）
 	Priority       int          `json:"priority"`        // 调度优先级，越小越先被选中
+	Weight         int          `json:"weight"`          // 调度权重，至少 1
+	LoadFactor     float64      `json:"load_factor"`     // 负载系数；0 表示按最大并发数
+	RoutingOff     bool         `json:"routing_off"`     // true 表示不参与路由
+}
+
+// AccountLimits 是账号的调度设置，整组提交（看板「调度」弹窗里的五个字段）。
+type AccountLimits struct {
+	Priority       int     `json:"priority"`
+	MaxConcurrency int     `json:"maxConcurrency"`
+	Weight         int     `json:"weight"`
+	LoadFactor     float64 `json:"loadFactor"`
+	RoutingOff     bool    `json:"routingOff"`
 }
 
 // State 是看板 /api/state 的完整返回。
