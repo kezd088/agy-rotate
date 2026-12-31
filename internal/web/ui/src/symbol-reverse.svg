@@ -1,9 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="18 18 64 64" role="img" aria-labelledby="title desc">
-  <title id="title">100x Portrait Fold reverse symbol</title>
-  <desc id="desc">Four portrait framing corners form the 100x interaction symbol for dark surfaces.</desc>
-  <g fill="none" stroke="#FFFFFF" stroke-width="4" stroke-linecap="square" stroke-linejoin="round">
-    <path d="M31 34V23h15M69 34V23H54M31 66v11h15M69 66v11H54"/>
-    <path d="m39 39 22 22"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="14 14 72 72" fill="none" role="img" aria-labelledby="title">
+  <title id="title">agy 号池：一个入口，挑一个号走</title>
+  <rect fill="#fff" x="20" y="20" width="60" height="60" rx="16"/>
+  <g stroke-width="8" stroke-linecap="round">
+    <path stroke="#171716" d="M31 50H42C52 50 50 65 60 65H69"/>
+    <path d="M42 50C52 50 50 35 60 35H69" stroke="#2B7FFF"/>
   </g>
-  <path d="M61 39 39 61" fill="none" stroke="#2B7FFF" stroke-width="4.5" stroke-linecap="square"/>
 </svg>

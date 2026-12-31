@@ -122,7 +122,9 @@ function usePeek(collapsed: boolean) {
   }
   function leave() {
     clearTimeout(timer.current)
-    setPeek((now) => now && "out")
+    // 减少动效时没有过渡，等不到 transitionend，当场清掉，不然一直吞 Esc
+    const still = matchMedia("(prefers-reduced-motion: reduce)").matches
+    setPeek((now) => (now && !still ? "out" : undefined))
   }
   useEffect(() => () => clearTimeout(timer.current), [])
   // 正在收回时也占着这一下

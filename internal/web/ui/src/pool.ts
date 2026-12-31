@@ -19,7 +19,7 @@ const STATUS: Record<string, { name: string; tone: State }> = {
   active: { name: "可用", tone: "success" },
   validation_required: { name: "需验证", tone: "pending" },
   reauth_required: { name: "需重新授权", tone: "destructive" },
-  tos_suspended: { name: "已停用", tone: "destructive" },
+  tos_suspended: { name: "被谷歌停用", tone: "destructive" },
   error: { name: "检查失败", tone: "destructive" },
 }
 export const STATUSES = Object.keys(STATUS)

@@ -551,7 +551,9 @@ func TestIndexAndStatic(t *testing.T) {
 	}
 	for ref := range refs {
 		rec := e.do("GET", ref, "", false)
-		want := types[path.Ext(ref)]
+		// 图标地址带 ?v= 防旧缓存
+		file, _, _ := strings.Cut(ref, "?")
+		want := types[path.Ext(file)]
 		if rec.Code != http.StatusOK || want == "" || !strings.HasPrefix(rec.Header().Get("Content-Type"), want) {
 			t.Errorf("%s：%d %q", ref, rec.Code, rec.Header().Get("Content-Type"))
 		}

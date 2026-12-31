@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="14 14 72 72" fill="none" role="img" aria-labelledby="title">
+  <title id="title">agy 号池：一个入口，挑一个号走</title>
+  <rect fill="#fff" x="20" y="20" width="60" height="60" rx="16"/>
+  <g stroke-width="8" stroke-linecap="round">
+    <path stroke="#171716" d="M31 50H42C52 50 50 65 60 65H69"/>
+    <path d="M42 50C52 50 50 35 60 35H69" stroke="#2B7FFF"/>
+  </g>
+</svg>

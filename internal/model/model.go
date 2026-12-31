@@ -27,7 +27,7 @@ func (s Status) Label() string {
 	case StatusValidationRequired:
 		return "需验证"
 	case StatusTOSSuspended:
-		return "已停用"
+		return "被谷歌停用"
 	case StatusReauthRequired:
 		return "需重新授权"
 	case StatusError:

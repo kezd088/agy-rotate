@@ -40,3 +40,11 @@
 .base-ui-hide-native-reveal::-ms-reveal {
   display: none;
 }
+
+/* 这几列一格两个数，前一个数自己定了宽（w-14、w-12）；表尾的合计照同一个宽，才和它右对齐 */
+[data-slot="table-totals"] td:is([data-cell="today"], [data-cell="week"], [data-cell="total"]) [data-slot="figure"] {
+  min-width: 56px;
+}
+[data-slot="table-totals"] td[data-cell="requests"] [data-slot="figure"] {
+  min-width: 48px;
+}
