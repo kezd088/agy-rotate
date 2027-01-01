@@ -64,7 +64,7 @@ func New(cfg Config) http.Handler {
 //
 // 线路中断时上游连接可能既收不到数据也收不到 FIN/RST，经本机 TUN 代理出网时 TCP keepalive 也发现不了，
 // 所有请求会一直复用这条死连接。所以连接上 30 秒没有收到任何帧就发一次 HTTP/2 PING，再过 15 秒没有应答就关掉，
-// 未完成的请求按网络错误重试，后续请求走新连接。上游还在思考、暂时没有输出时会正常应答 PING，不受影响。
+// 还没收到响应头的请求按网络错误换号重试，后续请求走新连接。上游还在思考、暂时没有输出时会正常应答 PING，不受影响。
 func newTransport(dial func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Transport {
 	return &http.Transport{
 		Proxy:                 nil,
