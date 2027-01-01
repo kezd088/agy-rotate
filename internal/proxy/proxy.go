@@ -55,17 +55,27 @@ func New(cfg Config) http.Handler {
 		cfg.Dial = (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	}
 	if cfg.Transport == nil {
-		cfg.Transport = &http.Transport{
-			Proxy:                 nil,
-			DialContext:           cfg.Dial,
-			ForceAttemptHTTP2:     true,
-			TLSHandshakeTimeout:   15 * time.Second,
-			ResponseHeaderTimeout: 10 * time.Minute,
-			IdleConnTimeout:       90 * time.Second,
-			MaxIdleConnsPerHost:   16,
-		}
+		cfg.Transport = newTransport(cfg.Dial)
 	}
 	return &proxy{cfg: cfg, log: cfg.Log}
+}
+
+// newTransport 返回连接上游用的默认 Transport。
+//
+// 线路中断时上游连接可能既收不到数据也收不到 FIN/RST，经本机 TUN 代理出网时 TCP keepalive 也发现不了，
+// 所有请求会一直复用这条死连接。所以连接上 30 秒没有收到任何帧就发一次 HTTP/2 PING，再过 15 秒没有应答就关掉，
+// 还没收到响应头的请求按网络错误换号重试，后续请求走新连接。上游还在思考、暂时没有输出时会正常应答 PING，不受影响。
+func newTransport(dial func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Transport {
+	return &http.Transport{
+		Proxy:                 nil,
+		DialContext:           dial,
+		ForceAttemptHTTP2:     true,
+		HTTP2:                 &http.HTTP2Config{SendPingTimeout: 30 * time.Second, PingTimeout: 15 * time.Second},
+		TLSHandshakeTimeout:   15 * time.Second,
+		ResponseHeaderTimeout: 10 * time.Minute,
+		IdleConnTimeout:       90 * time.Second,
+		MaxIdleConnsPerHost:   16,
+	}
 }
 
 type targetHostKey struct{}
